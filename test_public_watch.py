@@ -14,19 +14,19 @@ WEIGHTS = {
     'automationbench-aa': {'weight': .05, 'tasks': 657},
     'gdp-pdf': {'weight': .05, 'tasks': 100},
     'frontiercode-2-0': {'weight': .15, 'tasks': 132},
-    'terminalbench-4-0': {'weight': .10, 'tasks': 66},
+    'terminalbench-4-1': {'weight': .10, 'tasks': 66},
     'terminal-bench-science': {'weight': .15, 'tasks': 70},
     'critpt-v2-hard': {'weight': .10, 'tasks': 40},
     'omniscience': {'weight': .15, 'tasks': 3000},
     'hle-diamond': {'weight': .10, 'tasks': 1000},
 }
 LEGACY = {
-    'terminalBench40': .54, 'frontierCode20': .42, 'omniscienceAccuracy': .4763333333333333, 'omniscienceNonHallucination': .6549968173138129,
+    'terminalBench41': .54, 'frontierCode20': .42, 'omniscienceAccuracy': .4763333333333333, 'omniscienceNonHallucination': .6549968173138129,
     'hleDiamond': .47, 'critptAgenticHard': .645,
     'terminalBenchScience': .576, 'analystAgent': .42,
 }
 NESTED = {
-    'terminalbench-4-0': .54, 'frontiercode-2-0': .42,
+    'terminalbench-4-1': .54, 'frontiercode-2-0': .42,
     'omniscience-accuracy': .4763333333333333,
     'omniscience-non-hallucination': .6549968173138129,
     'hle-diamond': .47, 'critpt-v2-hard': .645,
@@ -75,7 +75,7 @@ def complete_models(count=6, battery=None):
 
 class ScoreCompatibilityTests(unittest.TestCase):
     def test_exact_seven_versioned_components(self):
-        self.assertEqual(w.BATTERY, ['terminalbench_v40', 'frontiercode_v20', 'omniscience_v11_accuracy',
+        self.assertEqual(w.BATTERY, ['terminalbench_v41', 'frontiercode_v20', 'omniscience_v11_accuracy',
                                     'omniscience_v11_non_hallucination', 'hle_diamond',
                                     'critpt_v2_hard', 'terminalbench_science'])
         self.assertNotIn('omniscience_v11', w.BATTERY)
@@ -210,9 +210,18 @@ class LeaderboardFormatTests(unittest.TestCase):
             w._merge_slug_map(mapping, {'id-other': 'astra'})
 
     def test_terminalbench_uses_canonical_unredirected_url(self):
-        self.assertIn('terminalbench-4-0', w.PAGES)
-        self.assertNotIn('terminalbench-v4-0', w.PAGES)
-        self.assertTrue(w.BENCH_URL['terminalbench_v40'].endswith('/terminalbench-4-0'))
+        self.assertIn('terminalbench-4-1', w.PAGES)
+        for superseded in ('terminalbench-v4-0', 'terminalbench-4-0'):
+            self.assertNotIn(superseded, w.PAGES)
+        self.assertTrue(w.BENCH_URL['terminalbench_v41'].endswith('/terminalbench-4-1'))
+
+    def test_superseded_terminalbench_40_never_substitutes_for_41(self):
+        # AA v5.0.2: Terminal-Bench 4.1 replaced 4.0 (same tasks, stricter verifiers).
+        old = {'terminalBench40': .5, 'scores': {'terminalbench-4-0': .5}}
+        self.assertIsNone(w._score_value(old, 'terminalBench41'))
+        self.assertEqual(w._score_value({'scores': {'terminalbench-4-1': .4}}, 'terminalBench41'), .4)
+        self.assertNotIn('terminalbench_v40', w.BATTERY_ALL)
+        self.assertNotIn('terminalBench40', w.FIELD_MAP.values())
 
 
 class MethodologyAndCostTests(unittest.TestCase):
@@ -229,7 +238,9 @@ class MethodologyAndCostTests(unittest.TestCase):
         cases = [methodology_html({k:v for k,v in WEIGHTS.items() if k != 'frontiercode-2-0'}),
                  methodology_html().replace('<td>132</td>', '<td>0</td>'),
                  methodology_html().replace('<td>15.0%</td>', '<td>0.0%</td>', 1),
-                 methodology_html().replace('v5.0', 'v4.3.2')]
+                 methodology_html().replace('v5.0', 'v4.3.2'),
+                 # A table still listing superseded Terminal-Bench 4.0 is not v5.0.2.
+                 methodology_html().replace('Terminal-Bench 4.1', 'Terminal-Bench 4.0')]
         for raw in cases:
             with self.subTest(raw=raw[:100]), tempfile.TemporaryDirectory() as tmp, \
                  patch.object(w, 'DATA', Path(tmp)), patch.object(w, 'fetch', return_value=raw):
@@ -237,11 +248,11 @@ class MethodologyAndCostTests(unittest.TestCase):
                     w.load_ii_benchmarks(tmp)
 
     def test_only_four_expensive_workloads(self):
-        self.assertEqual(w.II_COST_SLUGS, {'aa-briefcase', 'terminalbench-4-0',
+        self.assertEqual(w.II_COST_SLUGS, {'aa-briefcase', 'terminalbench-4-1',
                                         'frontiercode-2-0', 'terminal-bench-science'})
 
     def test_deweight_and_task_count_average_not_index_weight_average(self):
-        per_task = {'aa-briefcase': 2., 'terminalbench-4-0': 4.,
+        per_task = {'aa-briefcase': 2., 'terminalbench-4-1': 4.,
                     'frontiercode-2-0': 8., 'terminal-bench-science': 16.}
         split = {k: WEIGHTS[k]['weight'] * per_task.get(k, .001) for k in WEIGHTS}
         expected = sum(per_task[k] * WEIGHTS[k]['tasks'] for k in per_task) / 359

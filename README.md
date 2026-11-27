@@ -2,13 +2,14 @@
 
 Softminz ranks models by **SoftMinZ**, a soft-minimum of standardized benchmark
 scores, against **cost per expensive agentic task**. This version follows the
-Artificial Analysis Intelligence Index **v5.0** transition (2026-10-28).
+Artificial Analysis Intelligence Index **v5.0** transition (2026-10-28) and its **v5.0.2**
+update (2026-11), in which Terminal-Bench 4.1 replaces Terminal-Bench 4.0.
 
 ## Performance: ten z-components from nine benchmarks (default), seven from six (science subset)
 
 The default ranking uses the full AA v5 suite:
 
-1. [Terminal-Bench 4.0](https://artificialanalysis.ai/evaluations/terminalbench-4-0)
+1. [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1)
 2. [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0)
 3. [AA-Omniscience v1.1](https://artificialanalysis.ai/evaluations/omniscience):
    **accuracy** and **non-hallucination rate**, two separate components
@@ -86,7 +87,7 @@ Cost is a separate subset, fixed across models:
 | Workload | v5 II weight* | Tasks* |
 |---|---:|---:|
 | AA-Briefcase v1.1 | 15% | 91 |
-| Terminal-Bench 4.0 | 10% | 66 |
+| Terminal-Bench 4.1 | 10% | 66 |
 | FrontierCode 2.0 | 15% | 132 |
 | Terminal-Bench-Science 0.1 | 15% | 70 |
 

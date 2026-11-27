@@ -31,7 +31,7 @@ in public model-page payloads; the leaderboard payload
 carries only the aggregate total, used here as a cross-check). We divide
 each weighted cost by the benchmark's Intelligence Index weight to recover
 the unweighted cost, then average over four expensive agentic workloads
-(AA-Briefcase v1.1, Terminal-Bench 4.0, FrontierCode 2.0, and
+(AA-Briefcase v1.1, Terminal-Bench 4.1, FrontierCode 2.0, and
 Terminal-Bench-Science 0.1), weighted by task count:
 
     C_task = sum_b C_b * T_b / sum_b T_b
@@ -65,13 +65,14 @@ II_METHOD_URL = 'https://artificialanalysis.ai/methodology/intelligence-benchmar
 REPO_URL = 'https://github.com/brendangerardlucas/softminz'
 
 # AA Intelligence Index v5.0 scientific-computing subset (2026-10-28).
+# v5.0.2 (2026-11): Terminal-Bench 4.1 replaces 4.0 (same 66 tasks, stricter verifiers).
 # Never backfill a versioned benchmark with an older evaluation.
-BATTERY = ['terminalbench_v40', 'frontiercode_v20', 'omniscience_v11_accuracy',
+BATTERY = ['terminalbench_v41', 'frontiercode_v20', 'omniscience_v11_accuracy',
            'omniscience_v11_non_hallucination', 'hle_diamond',
            'critpt_v2_hard', 'terminalbench_science']
 # STRICT COMPLETENESS: partial profiles neither score nor enter any z-pool.
 BENCH_LABEL = {
-    'terminalbench_v40': 'Terminal-Bench 4.0',
+    'terminalbench_v41': 'Terminal-Bench 4.1',
     'frontiercode_v20': 'FrontierCode 2.0',
     'omniscience_v11_accuracy': 'AA-Omniscience v1.1 — Accuracy',
     'omniscience_v11_non_hallucination': 'AA-Omniscience v1.1 — Non-hallucination',
@@ -84,7 +85,7 @@ BENCH_LABEL = {
     'gdpPdfAllPass': 'GDP.pdf',
 }
 BENCH_URL = {
-    'terminalbench_v40': BASE + 'terminalbench-4-0',
+    'terminalbench_v41': BASE + 'terminalbench-4-1',
     'frontiercode_v20': BASE + 'frontiercode-2-0',
     'omniscience_v11_accuracy': BASE + 'omniscience',
     'omniscience_v11_non_hallucination': BASE + 'omniscience',
@@ -97,7 +98,7 @@ BENCH_URL = {
     'gdpPdfAllPass': BASE + 'gdp-pdf',
 }
 FIELD_MAP = {
-    'terminalbench_v40': 'terminalBench40',
+    'terminalbench_v41': 'terminalBench41',
     'frontiercode_v20': 'frontierCode20',
     'omniscience_v11_accuracy': 'omniscienceAccuracy',
     'omniscience_v11_non_hallucination': 'omniscienceNonHallucination',
@@ -223,7 +224,7 @@ def _fetch_cost_breakdown(records, max_age_h=12):
 # score rows or, when absent, their model payloads:
 # page slug -> (payload field, JSON-LD label).
 PAGES = {
-    'terminalbench-4-0': ('terminalbench_v40', 'Terminal-Bench 4.0'),
+    'terminalbench-4-1': ('terminalbench_v41', 'Terminal-Bench 4.1'),
     'frontiercode-2-0': ('frontiercode_v20', 'FrontierCode 2.0'),
     'omniscience': [
         ('omniscience_v11_accuracy', 'AA-Omniscience v1.1 Accuracy'),
@@ -240,7 +241,7 @@ PAGES = {
 }
 
 # Fixed identity of the expensive-workload cost subset, not per-model selection.
-II_COST_SLUGS = {'aa-briefcase', 'terminalbench-4-0', 'frontiercode-2-0',
+II_COST_SLUGS = {'aa-briefcase', 'terminalbench-4-1', 'frontiercode-2-0',
                  'terminal-bench-science'}
 # All nine components are required for the aggregate cost cross-check.
 II_TABLE_NAMES = {
@@ -249,7 +250,7 @@ II_TABLE_NAMES = {
     'GDP.pdf': 'gdp-pdf',
     'FrontierCode 2.0': 'frontiercode-2-0',
     'FrontierCode-AA 2.0': 'frontiercode-2-0',
-    'Terminal-Bench 4.0': 'terminalbench-4-0',
+    'Terminal-Bench 4.1': 'terminalbench-4-1',
     'Terminal-Bench-Science 0.1': 'terminal-bench-science',
     'CritPt v2 (Hard Subset)': 'critpt-v2-hard',
     'AA-Omniscience v1.1': 'omniscience',
@@ -257,7 +258,7 @@ II_TABLE_NAMES = {
 }
 II_BENCHMARK_SLUGS = set(II_TABLE_NAMES.values())
 COST_LABEL = {slug: label for label, slug in II_TABLE_NAMES.items()}
-COST_SLUG_ALIASES = {'terminalbench-v4-0': 'terminalbench-4-0'}
+COST_SLUG_ALIASES = {}
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +397,7 @@ def jsonld_scores(raw, label):
 # AA 2026-10-26: leaderboard benchmark values moved into a slug-keyed
 # scores object; evaluation pages still carry the legacy flat fields.
 SCORE_SLUGS = {
-    'terminalBench40': 'terminalbench-4-0',
+    'terminalBench41': 'terminalbench-4-1',
     'frontierCode20': 'frontiercode-2-0',
     'hleDiamond': 'hle-diamond',
     'critptAgenticHard': 'critpt-v2-hard',
@@ -692,7 +693,7 @@ def load_ii_benchmarks(cache_dir, max_age_h=12):
               f'(missing: {sorted(missing) or "none"}; parsed {len(parsed)} rows). '
               f'Refusing to publish costs from stale weights.', file=sys.stderr)
         sys.exit(1)
-    return parsed, 'live (AA v5.0 methodology page, parsed this run)'
+    return parsed, 'live (AA v5.0.2 methodology page, parsed this run)'
 
 
 # ---------------------------------------------------------------------------
@@ -1227,7 +1228,7 @@ at least as good. Frontier members are colour- and shape-coded; everything else 
 <h2>What SoftMinZ measures</h2>
 <p>SoftMinZ standardizes each component across one complete cohort and takes a
 nonlinear soft-minimum in the
-<a href="{II_METHOD_URL}">Artificial Analysis Intelligence Index v5.0</a>.
+<a href="{II_METHOD_URL}">Artificial Analysis Intelligence Index v5.0.2</a>.
 Two benchmark sets are each available in two Omniscience modes. The default
 <strong>all-benchmarks, separate-rates</strong> view has ten components from nine benchmarks;
 the <strong>science subset, separate-rates</strong> view has seven components from six.
@@ -1253,7 +1254,7 @@ SoftMinZ = −ln(Z / 10)</div>
 
 <h3>Science subset, separate rates (seven components)</h3>
 <ul>{battery_items_sci}</ul>
-<p>Terminal-Bench 4.0 measures general terminal execution; FrontierCode 2.0 tests
+<p>Terminal-Bench 4.1 measures general terminal execution; FrontierCode 2.0 tests
 changes to real software repositories; Terminal-Bench-Science 0.1 covers scientific
 terminal workflows. CritPt v2's hard subset and HLE-Diamond test difficult scientific
 reasoning and knowledge. AA-Omniscience v1.1 contributes
@@ -1283,6 +1284,8 @@ The former SciCode, AA-LCR, original HLE and original CritPt measurements are no
 FrontierCode 1.x, full CritPt v2 and AA-Omniscience v1 cannot substitute for the named
 versions or hard subset. Versions are not treated as interchangeable.</p>
 <p class="note">The battery, evaluation versions and cohort changed with AA v5.0.
+Since AA v5.0.2, Terminal-Bench 4.1 (the same 66 tasks with stricter verifiers) replaces
+Terminal-Bench 4.0 in both performance and cost; 4.0 scores are never substituted.
 These values and rankings are not directly comparable with either the former
 pre-v5 battery or the initial six-component v5 score that used the combined Omniscience Index. Missing data is never filled with older benchmark versions.</p>
 <p class="note">In separate mode, Omniscience accuracy and non-hallucination are used directly as separate rates,
@@ -1295,7 +1298,7 @@ zero, generation aborts rather than computing a partial-dimension index.</p>
 performance battery. We retain the original technique: read AA's published weighted
 per-benchmark cost per task, divide by that benchmark's current Intelligence Index
 weight, and average the unweighted costs using task counts.</p>
-<p>The four selected workloads are AA-Briefcase v1.1, Terminal-Bench 4.0,
+<p>The four selected workloads are AA-Briefcase v1.1, Terminal-Bench 4.1,
 FrontierCode 2.0 and Terminal-Bench-Science 0.1. They are the clear high-cost,
 long-running agentic-workload group in the v5 published data. This is a fixed set for
 every model, not a model-specific choice of whichever measurements look favorable.</p>
@@ -1324,8 +1327,8 @@ also excluded rather than promoted as zero-cost winners. A zero in one published
 component is retained if the complete four-workload average is positive. AA’s reported costs retain
 its published cache-hit and pricing assumptions; they are not cache-free estimates.</p>
 
-<h2>How this differs from AA's Intelligence Index v5.0</h2>
-<p>AA's v5.0 index covers Knowledge Work, Coding, Science and General, at 25% each.
+<h2>How this differs from AA's Intelligence Index v5.0.2</h2>
+<p>AA's v5.0.2 index covers Knowledge Work, Coding, Science and General, at 25% each.
 Its weights and task counts, parsed for this run, are shown below. AA-Omniscience's
 15% share comprises 10% accuracy and 5% non-hallucination. In separate mode SoftMinZ
 uses the two measured rates as independently standardized components, but does not
