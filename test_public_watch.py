@@ -223,6 +223,103 @@ class LeaderboardFormatTests(unittest.TestCase):
         self.assertNotIn('terminalbench_v40', w.BATTERY_ALL)
         self.assertNotIn('terminalBench40', w.FIELD_MAP.values())
 
+    def test_critpt_v2_uses_v2_evaluation_page_and_hard_subset_block(self):
+        self.assertIn('critpt-v2', w.PAGES)
+        self.assertNotIn('critpt', w.PAGES)
+        self.assertTrue(w.BENCH_URL['critpt_v2_hard'].endswith('/critpt-v2'))
+        self.assertEqual(w.EVAL_BLOCK_SLUG.get('critpt-v2'), 'critpt-v2-hard')
+
+    def test_scrape_scoped_initial_models_evaluation_pages(self):
+        # AA 2026-12: evaluation pages slimmed records into per-evaluation initialModels
+        # containers with generic score (and top-level accuracy/hallucinationRate on Omniscience).
+        acc, nonhalluc = .4763333333333333, .6549968173138129
+        net = 100. * (acc - (1. - acc) * (1. - nonhalluc))
+        primary = lb_record('uuid-test', 'test-model', 'Max',
+                            intelligenceIndex=51., omniscience=net, scores=NESTED)
+        base_rec = dict(id='uuid-test', slug='test-model', name='test-model (Max)',
+                        shortName='test-model', deprecated=False, isReasoning=True,
+                        isOpenWeights=False)
+        pages = {
+            'terminalbench-4-1': {'slug': 'terminalbench-4-1',
+                                  'initialModels': [dict(base_rec, score=NESTED['terminalbench-4-1'])]},
+            'frontiercode-2-0': {'slug': 'frontiercode-2-0',
+                                 'initialModels': [dict(base_rec, score=NESTED['frontiercode-2-0'])]},
+            'omniscience': {'initialModels': [dict(base_rec, score=net, accuracy=acc,
+                                                   hallucinationRate=1. - nonhalluc,
+                                                   previousVersionTotals={'netScore': -50., 'accuracy': .1,
+                                                                          'hallucinationRate': .9})]},
+            'hle-diamond': {'initialModels': [dict(base_rec, score=NESTED['hle-diamond'])]},
+            'critpt-v2': [
+                {'slug': 'critpt-v2', 'initialModels': [dict(base_rec, score=.99)]},
+                {'slug': 'critpt-v2-hard', 'initialModels': [dict(base_rec, score=NESTED['critpt-v2-hard'])]},
+            ],
+            'terminal-bench-science': {'initialModels': [dict(base_rec, score=NESTED['terminal-bench-science'])]},
+            'aa-briefcase': {'initialModels': [dict(base_rec, score=NESTED['aa-briefcase'])],
+                             'models': [{'id': 'uuid-test', 'elo': 1.0}]},
+            'automationbench-aa': {'initialModels': [dict(base_rec, score=NESTED['automationbench-aa'])]},
+            'gdp-pdf': {'initialModels': [dict(base_rec, score=NESTED['gdp-pdf'])]},
+            'artificial-analysis-intelligence-index': {'initialModels': [dict(base_rec, score=51.)]},
+        }
+        def fetch(url, *args):
+            if url == w.MODELS_PAGE:
+                return leaderboard_page([primary])
+            slug = url.rsplit('/', 1)[-1]
+            return flight_page(pages[slug])
+        with patch.object(w, 'fetch', side_effect=fetch), \
+             patch.object(w, '_fetch_cost_breakdown', return_value=({}, 'test', {})), \
+             patch.object(w.time, 'sleep'):
+            models, report = w.scrape(ii_weights=WEIGHTS)
+        self.assertEqual(models['uuid-test']['variant_slug'], 'test-model')
+        self.assertEqual(sum('validated (' in str(v) for v in report.values()), 13)
+
+        # A scoped evaluation mismatch must still REJECT that benchmark.
+        pages['hle-diamond'] = {'initialModels': [dict(base_rec, score=0.99)]}
+        with patch.object(w, 'fetch', side_effect=fetch), \
+             patch.object(w, '_fetch_cost_breakdown', return_value=({}, 'test', {})), \
+             patch.object(w.time, 'sleep'):
+            models_bad, report_bad = w.scrape(ii_weights=WEIGHTS)
+        self.assertIn('REJECTED', report_bad['hle-diamond'])
+        self.assertNotIn('hle_diamond', models_bad['uuid-test'])
+
+    def test_critpt_v2_full_subset_never_substitutes_for_hard_subset(self):
+        rec = dict(id='u1', slug='m1', shortName='m1', score=.85)
+        only_full = w.flight(flight_page({'slug': 'critpt-v2', 'initialModels': [rec]}))
+        with self.assertRaises(ValueError):
+            w.evaluation_records(only_full, page_slug='critpt-v2', block_slug='critpt-v2-hard')
+        dup_hard = w.flight(flight_page([
+            {'slug': 'critpt-v2-hard', 'initialModels': [rec]},
+            {'slug': 'critpt-v2-hard', 'initialModels': [rec]},
+        ]))
+        with self.assertRaises(ValueError):
+            w.evaluation_records(dup_hard, page_slug='critpt-v2', block_slug='critpt-v2-hard')
+
+    def test_evaluation_records_fails_closed_on_ambiguous_or_mismatched_blocks(self):
+        rec = dict(id='u1', slug='m1', shortName='m1', score=.5)
+        two_blocks = w.flight(flight_page([{'initialModels': [rec]}, {'initialModels': [rec]}]))
+        with self.assertRaises(ValueError):
+            w.evaluation_records(two_blocks, page_slug='hle-diamond')
+        wrong_slug = w.flight(flight_page({'slug': 'terminalbench-4-0', 'initialModels': [rec]}))
+        with self.assertRaises(ValueError):
+            w.evaluation_records(wrong_slug, page_slug='terminalbench-4-1')
+        for bad_models in ([], [dict(rec, id='')], [dict(rec, slug='')], [rec, dict(rec, slug='m2')]):
+            payload = w.flight(flight_page({'initialModels': bad_models}))
+            with self.subTest(bad_models=bad_models), self.assertRaises(ValueError):
+                w.evaluation_records(payload, page_slug='hle-diamond')
+
+    def test_generic_score_rejected_on_unscoped_records_and_bounds_enforced(self):
+        self.assertIsNone(w._evaluation_score({'score': .5}, 'terminalbench_v41', scoped=False))
+        self.assertEqual(w._evaluation_score({'score': 0.}, 'terminalbench_v41', scoped=True), 0.)
+        for bad in (True, False, math.nan, math.inf, '0.5', None):
+            self.assertIsNone(w._evaluation_score({'score': bad}, 'terminalbench_v41', scoped=True))
+        for bad in (-.1, 1.1, True, math.nan):
+            self.assertIsNone(w._evaluation_score({'accuracy': bad}, 'omniscience_v11_accuracy', scoped=True))
+            self.assertIsNone(w._evaluation_score({'hallucinationRate': bad}, 'omniscience_v11_non_hallucination', scoped=True))
+        for bad in (-100.1, 100.1, True, math.nan):
+            self.assertIsNone(w._evaluation_score({'score': bad}, 'omniscience_v11_combined', scoped=True))
+        v1_only = {'previousVersionTotals': {'netScore': 50., 'accuracy': .7, 'hallucinationRate': .2}}
+        for field in ('omniscience_v11_accuracy', 'omniscience_v11_non_hallucination', 'omniscience_v11_combined'):
+            self.assertIsNone(w._evaluation_score(v1_only, field, scoped=True))
+
 
 class MethodologyAndCostTests(unittest.TestCase):
     def test_v5_table_weights_and_counts(self):

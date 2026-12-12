@@ -14,7 +14,7 @@ The default ranking uses the full AA v5 suite:
 3. [AA-Omniscience v1.1](https://artificialanalysis.ai/evaluations/omniscience):
    **accuracy** and **non-hallucination rate**, two separate components
 4. [HLE-Diamond](https://artificialanalysis.ai/evaluations/hle-diamond)
-5. [CritPt v2 (Hard Subset)](https://artificialanalysis.ai/evaluations/critpt)
+5. [CritPt v2 (Hard Subset)](https://artificialanalysis.ai/evaluations/critpt-v2)
 6. [Terminal-Bench-Science 0.1](https://artificialanalysis.ai/evaluations/terminal-bench-science)
 7. [AA-Briefcase v1.1](https://artificialanalysis.ai/evaluations/aa-briefcase): Elo-style rating
 8. [AutomationBench-AA](https://artificialanalysis.ai/evaluations/automationbench-aa): partial score
@@ -128,7 +128,7 @@ log-cost plot or Pareto frontier. The generated page reports actual priced cover
 ## Sources, checks and output
 
 - Primary score data: [AA model leaderboard](https://artificialanalysis.ai/leaderboards/models)
-  (nested slug-keyed scores; exact version-specific flat fields on evaluation pages).
+  (nested slug-keyed scores; scoped per-evaluation `initialModels` payloads on evaluation pages).
 - Model identity: since November 2026 the leaderboard identifies each reasoning-effort
   variant by AA's UUID model `id`; `release.slug` is shared by all variants of a release.
   Every join (evaluation-page cross-checks, cost splits from `/models/<release.slug>`

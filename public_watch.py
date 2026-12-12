@@ -91,7 +91,7 @@ BENCH_URL = {
     'omniscience_v11_non_hallucination': BASE + 'omniscience',
     'omniscience_v11_combined': BASE + 'omniscience',
     'hle_diamond': BASE + 'hle-diamond',
-    'critpt_v2_hard': BASE + 'critpt',
+    'critpt_v2_hard': BASE + 'critpt-v2',
     'terminalbench_science': BASE + 'terminal-bench-science',
     'briefcaseElo': BASE + 'aa-briefcase',
     'automationBenchPartialScore': BASE + 'automationbench-aa',
@@ -232,12 +232,17 @@ PAGES = {
         ('omniscience_v11_combined', 'AA-Omniscience v1.1: Net'),
     ],
     'hle-diamond': ('hle_diamond', 'HLE-Diamond'),
-    'critpt': ('critpt_v2_hard', 'CritPt v2 (Hard Subset)'),
+    'critpt-v2': ('critpt_v2_hard', 'CritPt v2 (Hard Subset)'),
     'terminal-bench-science': ('terminalbench_science', 'Terminal-Bench-Science 0.1'),
     'aa-briefcase': ('briefcaseElo', 'AA-Briefcase'),
     'automationbench-aa': ('automationBenchPartialScore', 'AutomationBench-AA'),
     'gdp-pdf': ('gdpPdfAllPass', 'GDP.pdf'),
     'artificial-analysis-intelligence-index': ('intelligence_index', 'Intelligence Index'),
+}
+# Multi-evaluation pages (e.g. /evaluations/critpt-v2 carries both full critpt-v2
+# and critpt-v2-hard initialModels blocks) require selecting the exact block slug.
+EVAL_BLOCK_SLUG = {
+    'critpt-v2': 'critpt-v2-hard',
 }
 
 # Fixed identity of the expensive-workload cost subset, not per-model selection.
@@ -371,6 +376,85 @@ def leaderboard_records(payload):
     return out
 
 
+def _initial_model_blocks(payload):
+    """Return [(container_slug_or_None, models_list)] for every initialModels block."""
+    pattern = re.compile(r'"initialModels"\s*:')
+    blocks, pos, decoder = [], 0, json.JSONDecoder()
+    while True:
+        match = pattern.search(payload, pos)
+        if not match:
+            break
+        idx = match.start()
+        j, found = idx, None
+        for _ in range(200):
+            j = payload.rfind('{', 0, j)
+            if j < 0:
+                break
+            try:
+                obj, end = decoder.raw_decode(payload, j)
+            except Exception:
+                continue
+            if isinstance(obj, dict) and 'initialModels' in obj and end > idx:
+                found = (obj, end)
+                break
+        if found is None:
+            raise ValueError('unparseable initialModels container')
+        obj, end = found
+        models = obj['initialModels']
+        if not isinstance(models, list):
+            raise ValueError('initialModels is not a list')
+        slug = obj.get('slug')
+        if slug is not None and not isinstance(slug, str):
+            raise ValueError('non-string initialModels container slug')
+        blocks.append((slug, models))
+        pos = end
+    return blocks
+
+
+def evaluation_records(payload, page_slug=None, block_slug=None):
+    """Extract ({id: record}, scoped) from an evaluation-page flight payload.
+
+    AA 2026-12: evaluation pages slimmed their records into per-evaluation
+    ``initialModels`` containers carrying generic ``score`` (and top-level
+    ``accuracy`` / ``hallucinationRate`` on Omniscience). Multi-evaluation pages
+    such as ``/evaluations/critpt-v2`` carry separate containers keyed by
+    ``slug`` (``critpt-v2`` vs ``critpt-v2-hard``); select only the exact
+    requested container and fail closed on missing, duplicate or mismatched
+    blocks. Legacy flat payloads without ``initialModels`` fall back to
+    ``extract_records`` with ``scoped=False`` so generic ``score`` is never
+    accepted from unscoped records.
+    """
+    blocks = _initial_model_blocks(payload)
+    if not blocks:
+        return _records_by_id(extract_records(payload)), False
+    if block_slug is not None:
+        matched = [models for slug, models in blocks if slug == block_slug]
+        if len(matched) != 1:
+            raise ValueError(f'expected one initialModels block for {block_slug!r}, found {len(matched)}')
+        models = matched[0]
+    else:
+        if len(blocks) != 1:
+            raise ValueError(f'expected one initialModels block, found {len(blocks)}')
+        container_slug, models = blocks[0]
+        if container_slug is not None and page_slug is not None and container_slug != page_slug:
+            raise ValueError(f'initialModels container slug {container_slug!r} != {page_slug!r}')
+    if not models:
+        raise ValueError('evaluation initialModels is empty')
+    out = {}
+    for rec in models:
+        if not isinstance(rec, dict):
+            raise ValueError('non-object evaluation record')
+        mid, slug = rec.get('id'), rec.get('slug')
+        if not isinstance(mid, str) or not mid:
+            raise ValueError(f'evaluation record without model id: {rec.get("name")!r}')
+        if not isinstance(slug, str) or not slug:
+            raise ValueError(f'evaluation record {mid} without variant slug')
+        if mid in out:
+            raise ValueError(f'duplicate evaluation model id {mid}')
+        out[mid] = rec
+    return out, True
+
+
 def jsonld_scores(raw, label):
     """Ground truth {slug: value} from the page's JSON-LD 'X: Score' block."""
     truth = {}
@@ -449,6 +533,30 @@ def _score_value(record, key):
             or (key == 'omniscience' and not -100. <= value <= 100.)):
         return None
     return value
+
+
+def _evaluation_score(record, field, scoped=False):
+    """Read a benchmark score from an evaluation-page cross-check record.
+
+    Checks the explicit versioned field first; generic scoped keys (``score``,
+    top-level ``accuracy`` / ``hallucinationRate``) are accepted only when
+    ``scoped=True`` (parsed from the page's own ``initialModels`` container).
+    """
+    key = FIELD_MAP[field]
+    value = _score_value(record, key)
+    if value is not None or not scoped:
+        return value
+    if key == 'omniscienceAccuracy':
+        cand = record.get('accuracy')
+        return cand if is_number(cand) and 0. <= cand <= 1. else None
+    if key == 'omniscienceNonHallucination':
+        rate = record.get('hallucinationRate')
+        return 1. - rate if is_number(rate) and 0. <= rate <= 1. else None
+    if key == 'omniscience':
+        cand = record.get('score')
+        return cand if is_number(cand) and -100. <= cand <= 100. else None
+    cand = record.get('score')
+    return cand if is_number(cand) else None
 
 
 def validate_omniscience_consistency(records):
@@ -595,18 +703,21 @@ def scrape(max_age_h=12, ii_weights=None):
                 report[report_key(field)] = f'validation FAILED: {exc}'
             time.sleep(0.5)
             continue
-        evaluation_records = None
+        eval_records = None
+        eval_scoped = False
         for field, label in checks:
             key = report_key(field)
             try:
-                if evaluation_records is None:
-                    evaluation_records = _records_by_id(extract_records(flight(raw)))
-                    _merge_slug_map(id2slug, {mid: rec['slug'] for mid, rec in evaluation_records.items()})
+                if eval_records is None:
+                    parsed, scoped = evaluation_records(
+                        flight(raw), page_slug=slug, block_slug=EVAL_BLOCK_SLUG.get(slug))
+                    _merge_slug_map(id2slug, {mid: rec['slug'] for mid, rec in parsed.items()})
+                    eval_records, eval_scoped = parsed, scoped
                 truth = _rekey_by_id(jsonld_scores(raw, label), id2slug)
                 source = 'JSON-LD'
                 if not truth:
-                    truth = {mid: value for mid, rec in evaluation_records.items()
-                             if (value := _score_value(rec, FIELD_MAP[field])) is not None}
+                    truth = {mid: value for mid, rec in eval_records.items()
+                             if (value := _evaluation_score(rec, field, scoped=eval_scoped)) is not None}
                     source = 'evaluation-page payload (JSON-LD score rows unavailable)'
                 checked = bad = 0
                 for s, exp in truth.items():
