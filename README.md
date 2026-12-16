@@ -1,152 +1,110 @@
-# LLM Index for Scientific Computing
+# SoftMinZ — Coding Agent & Reasoning Index
 
-Softminz ranks models by **SoftMinZ**, a soft-minimum of standardized benchmark
-scores, against **cost per expensive agentic task**. This version follows the
-Artificial Analysis Intelligence Index **v5.0** transition (2026-10-28) and its **v5.0.2**
-update (2026-11), in which Terminal-Bench 4.1 replaces Terminal-Bench 4.0.
+SoftMinZ ranks **model–harness–reasoning-level combinations** by **SoftMinZ**, a
+nonlinear soft-minimum of standardized benchmark scores, against Artificial Analysis's
+published **Coding Agent cost per task**.
 
-## Performance: ten z-components from nine benchmarks (default), seven from six (science subset)
+## Performance: 4 core benchmarks + optional AA Safety Index toggle
 
-The default ranking uses the full AA v5 suite:
+Each scored candidate comes from the primary leaderboard table (`benchmarkRows`) of
+the [Artificial Analysis Coding Agent Index v2.1](https://artificialanalysis.ai/agents/coding-agents):
 
-1. [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1)
-2. [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0)
-3. [AA-Omniscience v1.1](https://artificialanalysis.ai/evaluations/omniscience):
-   **accuracy** and **non-hallucination rate**, two separate components
-4. [HLE-Diamond](https://artificialanalysis.ai/evaluations/hle-diamond)
-5. [CritPt v2 (Hard Subset)](https://artificialanalysis.ai/evaluations/critpt-v2)
-6. [Terminal-Bench-Science 0.1](https://artificialanalysis.ai/evaluations/terminal-bench-science)
-7. [AA-Briefcase v1.1](https://artificialanalysis.ai/evaluations/aa-briefcase): Elo-style rating
-8. [AutomationBench-AA](https://artificialanalysis.ai/evaluations/automationbench-aa): partial score
-9. [GDP.pdf](https://artificialanalysis.ai/evaluations/gdp-pdf): all-pass rate
+1. [FrontierCode-AA 2.0](https://artificialanalysis.ai/agents/coding-agents) (132 tasks) — harness-specific coding agent score
+2. [Terminal-Bench 4.1](https://artificialanalysis.ai/agents/coding-agents) (66 tasks) — harness-specific coding agent score
+3. [CritPt v2 (Hard Subset)](https://artificialanalysis.ai/evaluations/critpt-v2) — joined by exact model and reasoning level from AA's Intelligence Index evaluation
+4. [AA-Omniscience v1.1](https://artificialanalysis.ai/evaluations/omniscience) — joined by exact model and reasoning level:
+   - **Separate rates** (default): **accuracy** and **non-hallucination rate** (`1 − hallucinationRate`), giving **K = 5** core components
+   - **Combined Net Score** (toggle): AA's published v1.1 Net Score (`−100` to `100`), replacing the two rates with one component (**K = 4** core components)
+5. [AA Safety Index](https://artificialanalysis.ai/evaluations/artificial-analysis-safety-index) (optional 3-way toggle, `0` to `100`):
+   - **Not counted** (default): excluded (**K = 5** split / **K = 4** combined)
+   - **Counted (`+z`)**: enters SoftMinZ as `+z` so higher Safety Index helps (**K = 6** split / **K = 5** combined)
+   - **Inverted (`−z`)**: the negative of its z-score (`−z`) enters SoftMinZ so lower Safety Index / lower refusal helps (**K = 6** split / **K = 5** combined)
 
-The benchmark toggle switches between the all-benchmarks ranking and the
-**science subset** (items 1–6 above). A separate Omniscience toggle defaults to
-**separate** accuracy and non-hallucination rate (1 minus AA's hallucination
-rate), or replaces both with AA's published v1.1 **Net Score** (−100 to 100).
-The all-benchmarks battery has ten separate or nine combined components; the
-science battery has seven separate or six combined components. The Net Score is
-not reconstructed from rates and never comes from the legacy v1 field.
+**Cross-harness modeling choice:** CritPt v2 (Hard Subset), AA-Omniscience v1.1, and
+AA Safety Index are evaluated by Artificial Analysis on standalone model–reasoning
+variants rather than inside each coding agent harness. SoftMinZ pairs each candidate's
+harness-specific Coding Agent scores with its exact model–reasoning evaluation scores.
+Multi-model routers, different dated releases, and cross-effort variants are never joined.
 
-Each of the four views has its own strict complete cohort: a model must have a
-finite score on every component in that view to be ranked or contribute to its
-normalization. Each component uses that cohort's sample standard deviation
-(n − 1). With n equal to that view's component count:
+## Single-cohort normalization and SoftMinZ formula
+
+Every one of the **six views** (2 Omniscience modes × 3 Safety Index modes) applies
+strict completeness: a candidate must have finite scores on **all K components** of that
+view to be scored or enter any normalization pool. Partial profiles are excluded, never
+imputed.
+
+All component means ($\mu_b$) and sample standard deviations ($s_b$, using the $N - 1$
+denominator) are computed solely over that view's single surviving set of **$N$ complete
+model–harness–reasoning candidates** — never from separate Intelligence Index versus
+Coding Agent subsets:
 
 ```text
-z_b = (score_b − cohort_mean_b) / cohort_sample_SD_b
-Z = Σ_(i=1…n) exp(−z_i)
-SoftMinZ = −ln(Z / n)
+z_b  = (x_b − μ_b) / s_b                  (sample SD over the same N complete candidates)
+z'_b = −z_b for AA Safety Index in inverted (−z) mode, else z_b
+Z    = Σ_(b=1…K) exp(−z'_b)
+SoftMinZ = −ln(Z / K)
 ```
 
-Each component contributes one Boltzmann factor to the partition sum; dividing
-by the component count takes their **mean** before the negative logarithm. This is **not a
-linear weighted average of z-scores**. Its local influence is
-∂SoftMinZ/∂z_i = exp(−z_i)/Z, so weak dimensions exert more influence.
-AA’s 10% accuracy / 5% non-hallucination weighting is not copied into the separate mode.
-SoftMinZ lies between a model’s worst and mean z-score; it rewards balanced
-performance and discounts weakness. Partial profiles are excluded, never imputed.
-Tiny cohorts or zero-variance required dimensions abort before output replacement.
+Dividing $Z$ by $K$ takes the mean of the $K$ Boltzmann factors rather than a linear
+average of z-scores. Weak dimensions exert greater local influence
+($\partial\text{SoftMinZ}/\partial z'_b = \exp(-z'_b)/Z$), rewarding balanced profiles
+and discounting weakness. Because toggling AA Safety Index changes both the surviving
+complete cohort size $N$ and component count $K$, scores across toggle states are not
+directly comparable.
 
-This replaces the previous battery: original HLE, original CritPt, SciCode, AA-LCR
-are no longer used. The current v1.1 non-hallucination rate is explicitly included. Older versions
-(FrontierCode 1.x, AA-Omniscience v1, original HLE/CritPt) and full CritPt v2 cannot
-fill missing measurements for the named versions or hard subset. **Scores and ranks
-across different batteries, modes or cohorts are not directly comparable.** AnalystAgent
-remains watch-only, never silently added to a battery.
+## Cost per task
+
+Cost uses Artificial Analysis's published **Coding Agent Index cost per task**
+(`mean.costUsd`) directly — no custom cost formula. As documented in AA's
+[Coding Agent benchmarking methodology](https://artificialanalysis.ai/methodology/coding-agents-benchmarking),
+this is the average pay-per-token API cost per task across the Coding Agent Index using
+provider token pricing and live cache-hit measurements (not consumer plans).
+
+Missing or non-positive costs display as **—**, sort last in cost view, and are excluded
+from the log-cost scatter plot and Pareto frontier (never treated as free). Unpriced
+candidates remain performance-ranked and selectable in head-to-head comparisons.
 
 ## Head-to-head comparison
 
-Below the ranking tables in each view, choose **Model A** and **Model B** to compare every
-scored model, including those without a published cost. Each view's panel shows both
-models’ component z-scores for that view’s battery — ten or nine in the
-all-benchmarks view, seven or six in the science view — and **Δz = A − B**: positive favors A,
-negative favors B. Swap models to reverse the comparison; selecting the same model gives
-zero deltas. Native labeled selectors support keyboard navigation.
+Each of the six views includes an independent head-to-head comparison panel bound to
+that view's exact cohort and components. Choosing Candidate A and Candidate B displays
+unrounded cohort z-scores (formatted to 3 decimals) and **Δz = A − B**, plus Mean z,
+Worst z, SoftMinZ, and Cost per task. Selecting a pair never recomputes normalization.
+The default view (`split-off`) is server-rendered with a working no-JavaScript CSS sort
+toggle; Omniscience/Safety mode switching and interactive head-to-head selection use
+embedded vanilla JavaScript (`view_controls.js`, `head_to_head.js`) with zero external
+dependencies.
 
-Each comparison uses the **same complete-cohort normalization as its view's
-ranking**.
-Selecting a pair never recomputes its z-scores. Deltas use full-precision z-scores
-before formatting to three decimals, not subtraction of rounded display values.
-Near-zero differences can display as zero; these are SD units, not significance
-tests. Mean z, worst z, SoftMinZ and published cost are summarized below.
+## Sources, fail-closed checks, and output
 
-The default is GPT-6.2 Astra High versus Claude Opus 5.5 Max when available, otherwise
-two ranked models. The default table is server-rendered and readable without
-JavaScript; changing selections requires JavaScript. All data and vanilla browser
-code are embedded in the single generated HTML page: no dependencies, backend
-comparison endpoint or selection-time network requests. Without JavaScript the
-split-mode default comparison remains readable; the split benchmark and sort
-links work individually, but changing one can reset the other because they share
-a URL hash. Combined mode and independent controls require JavaScript.
-
-## Cost: expensive workloads, same formula
-
-Cost is a separate subset, fixed across models:
-
-| Workload | v5 II weight* | Tasks* |
-|---|---:|---:|
-| AA-Briefcase v1.1 | 15% | 91 |
-| Terminal-Bench 4.1 | 10% | 66 |
-| FrontierCode 2.0 | 15% | 132 |
-| Terminal-Bench-Science 0.1 | 15% | 70 |
-
-*Current values from the [AA methodology table](https://artificialanalysis.ai/methodology/intelligence-benchmarking),
-not runtime fallbacks. The generator parses weights and task counts for each run.
-Today the four workloads total **359 tasks**.
-
-These are the clear high-cost, long-running agentic workloads in the published v5
-data. AA-Omniscience and HLE-Diamond have large numbers of cheap questions and are
-excluded from this cost average. GDP.pdf, AutomationBench-AA and CritPt v2 (Hard
-Subset) also have substantially lower typical per-task costs and are excluded.
-Performance membership and cost membership are intentionally independent.
-GDPval-AA and AA-LCR have left the v5 Intelligence Index, so their old weights are
-not reused.
-
-Retain the original cost calculation, using only AA’s published per-benchmark data:
-
-```text
-C_b = weightedCostPerTask_b / live_II_weight_b
-C_task = Σ_b(C_b × task_count_b) / Σ_b(task_count_b)
-         b ranges over the same four expensive workloads for every model
-```
-
-Task counts, **not II weights**, weight the final workload average. Repeats are not
-multiplied into task counts: the inputs are already AA’s reported per-task costs.
-No costs are inferred from token prices, another model, another reasoning level,
-free tiers or added vendor discounts. AA’s published cache-hit and pricing
-assumptions are retained; these are not cache-free estimates.
-
-All **nine current v5 cost components**, including excluded cheap evaluations, must
-be present and sum to the model’s published aggregate cost before its four-workload
-price is accepted. A missing/invalid/nonpositive complete price is shown as **—**,
-not zero. This positivity check applies to the complete four-workload average;
-a literal zero in an individual published component is retained if that average
-is positive. Unpriced models can still be performance-ranked but do not enter the
-log-cost plot or Pareto frontier. The generated page reports actual priced coverage.
-
-## Sources, checks and output
-
-- Primary score data: [AA model leaderboard](https://artificialanalysis.ai/leaderboards/models)
-  (nested slug-keyed scores; scoped per-evaluation `initialModels` payloads on evaluation pages).
-- Model identity: since November 2026 the leaderboard identifies each reasoning-effort
-  variant by AA's UUID model `id`; `release.slug` is shared by all variants of a release.
-  Every join (evaluation-page cross-checks, cost splits from `/models/<release.slug>`
-  pages) uses the exact `id`, never the shared release slug. Duplicate or missing ids,
-  or an id published with two different variant slugs, abort generation.
-- Each battery field and the headline Intelligence Index are checked against
-  overlapping evaluation-page values, using JSON-LD or the page’s own payload.
-  Mismatches, failed checks and unavailable required comparisons abort generation.
-- Weights/task counts must match the current v5 methodology schema, be positive,
-  and have weights summing to one. No stale-weight fallback.
-- Preserve `docs/CNAME` (`softminz.org`). Publish one self-contained HTML page with
-  embedded charts and eight ranking tables (two benchmark sets × two metric modes ×
-  two sorts), plus identical PNGs for the four charts.
+- **Coding Agent Index v2.1** (`/agents/coding-agents` + `/methodology/coding-agents-benchmarking`):
+  parses `benchmarkRows` (resolving Next.js RSC path references), verifies unique row
+  `id` and `displayLabel`, verifies `indexScore` against weighted eval rewards, and
+  checks live methodology version (`v2.1`, FrontierCode-AA 2.0, Terminal-Bench 4.1).
+  AA's separate Harness Comparison experiment (`comparisons`, running 13 extra harnesses
+  each on only GPT-6 Luna and GLM-5.3-Flash) is excluded so those two models do not
+  dominate the z-score pool.
+- **Evaluation APIs & cross-checks**: loads AA's full public evaluation endpoints
+  (`/api/evaluations/omniscience/models`, `/api/evaluations/critpt-v2-hard/models`,
+  `/api/evaluations/artificial-analysis-safety-index/models`, which include models still
+  listed in Coding Agents after rotation off `/leaderboards/models`), enforces
+  cross-source model-name-to-UUID uniqueness, verifies the algebraic Omniscience Net
+  Score formula (`100 * (a - (1 - a) * (1 - n))`) and `safetyIndex == score`, and
+  cross-checks by exact UUID against both `/leaderboards/models` and each benchmark's
+  SSR `/evaluations/*` page (explicitly selecting the `critpt-v2-hard` block on
+  `/evaluations/critpt-v2`). Any mismatch, failed fetch, or unavailable overlap aborts
+  generation before modifying `docs/`.
+- **Output**: preserves `docs/CNAME` (`softminz.org`) and emits one self-contained
+  `docs/index.html` plus six Pareto chart PNGs (`docs/softminz_pareto.png`,
+  `docs/softminz_pareto_combined.png`, `docs/softminz_pareto_split-safety-pos.png`,
+  `docs/softminz_pareto_combined-safety-pos.png`,
+  `docs/softminz_pareto_split-safety-neg.png`,
+  `docs/softminz_pareto_combined-safety-neg.png`) and their `data/` mirrors.
 
 ## Run and test
 
-Generation requires Python 3.10+, matplotlib and the bundled `head_to_head.js`
-and `view_controls.js` sources. No AA API key. Node.js is optional for browser-code tests.
+Requires Python 3.10+, matplotlib, `head_to_head.js`, and `view_controls.js`. No AA
+API key. Node.js is optional for browser-code tests.
 
 ```bash
 TZ=UTC python3 public_watch.py --fresh
@@ -154,19 +112,10 @@ python3 -m unittest -v test_public_watch
 node --test test_head_to_head.js test_view_controls.js
 ```
 
-`--fresh` bypasses every source cache. Without it, the scrape cache in `data/` has
-a maximum age of 12 hours. Outputs are `docs/index.html`,
-`docs/softminz_pareto.png`, `docs/softminz_pareto_science.png`,
-`docs/softminz_pareto_all-combined.png`, `docs/softminz_pareto_sci-combined.png`
-and their `data/` mirrors.
-
 ## Publishing
 
-The existing [brendangerardlucas/softminz](https://github.com/brendangerardlucas/softminz)
+The [brendangerardlucas/softminz](https://github.com/brendangerardlucas/softminz)
 repository publishes GitHub Pages from `main:/docs` at <https://softminz.org/>.
-Review only intended changes, pass tests/source/cost/artifact checks, push normally,
-and verify the deployment at the exact pushed SHA plus the live page/chart/toggles.
-A successful push alone is not deployment verification.
 
 ## License
 

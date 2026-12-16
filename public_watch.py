@@ -1,44 +1,37 @@
 #!/usr/bin/env python3
-"""SoftMinZ public model-value watch — one script, one webpage.
+"""SoftMinZ public coding-agent & reasoning watch — one script, one webpage.
 
-Scrapes Artificial Analysis (free, no key), z-scores ten components
-from nine benchmarks for the default all-benchmarks battery plus seven
-components from six benchmarks for the science-subset battery, computes the SoftMinZ
-index (a soft-minimum of the z-scores over the fully-benched cohort),
-prices each model with an agentic-workload cost per task derived from raw
-AA cost data, draws the SoftMinZ-vs-cost Pareto frontier, and emits a
-single self-contained docs/index.html for GitHub Pages.
-
-Published AA costs and its cache/pricing assumptions only; no added discounts or free-tier substitutions.
+Scrapes Artificial Analysis (free, no key), combines FrontierCode-AA 2.0 and
+Terminal-Bench 4.1 from the Coding Agent Index v2.1 with AA-Omniscience v1.1
+and CritPt v2 (Hard Subset) from the Intelligence Index evaluations (plus an
+optional AA Safety Index toggle: not counted, counted +z, or inverted -z),
+scores model-harness-reasoning combinations by SoftMinZ over each view's single
+surviving complete cohort, pairs each candidate with AA's published Coding Agent
+cost per task, draws the SoftMinZ-vs-cost Pareto frontiers, and emits a single
+self-contained docs/index.html for GitHub Pages.
 
 SOFTMINZ
 --------
-Every battery benchmark is z-scored across the same strictly complete cohort.
-SoftMinZ is the negative natural log of the mean of e^{-z}:
+Every component in a view is z-scored across that view's exact same surviving
+complete set of N model-harness-reasoning candidates (sample SD with N - 1
+denominator). SoftMinZ is the negative natural log of the mean of e^{-z'_b}
+across the K components:
 
-    SoftMinZ = -ln[ (1/n) * sum_b exp(-z_b) ]
+    SoftMinZ = -ln[ (1/K) * sum_{b=1..K} exp(-z'_b) ]
 
-a smooth soft-minimum of the z-scores: min(z) <= SoftMinZ <= mean(z),
-with SoftMinZ ~= mean(z) - Var(z)/2 to leading order. Balanced profiles
-are rewarded; lopsided ones are discounted. Only fully-benched models are
-scored, so n is the same battery size for every model.
+where z'_b = -z_b for AA Safety Index in inverted (-z) mode and z'_b = z_b
+otherwise. Balanced profiles are rewarded; weak components are discounted.
+Partial profiles are excluded, never imputed.
 
 COST PER TASK
 -------------
-Artificial Analysis publishes a per-benchmark "weighted cost per task"
-for the benchmarks in its Intelligence Index (per-model split embedded
-in public model-page payloads; the leaderboard payload
-carries only the aggregate total, used here as a cross-check). We divide
-each weighted cost by the benchmark's Intelligence Index weight to recover
-the unweighted cost, then average over four expensive agentic workloads
-(AA-Briefcase v1.1, Terminal-Bench 4.1, FrontierCode 2.0, and
-Terminal-Bench-Science 0.1), weighted by task count:
-
-    C_task = sum_b C_b * T_b / sum_b T_b
+Directly uses AA's published Coding Agent Index cost per task (mean.costUsd,
+pay-per-token API cost with AA's live cache-hit assumptions). Missing or
+non-positive costs display as — and are excluded from the log-cost chart and
+Pareto frontier, never treated as free.
 """
 import argparse
 import base64
-import collections
 import datetime
 import html as htmllib
 import json
@@ -61,41 +54,88 @@ DOCS = HERE / 'docs'
 TODAY = datetime.date.today().isoformat()
 UA = {'User-Agent': 'Mozilla/5.0 (compatible; softminz-watch/1.0)'}
 BASE = 'https://artificialanalysis.ai/evaluations/'
-II_METHOD_URL = 'https://artificialanalysis.ai/methodology/intelligence-benchmarking'
+EVAL_API_BASE = 'https://artificialanalysis.ai/api/evaluations/'
+CODING_AGENTS_URL = 'https://artificialanalysis.ai/agents/coding-agents'
+CODING_AGENTS_METHOD_URL = 'https://artificialanalysis.ai/methodology/coding-agents-benchmarking'
+MODELS_PAGE = 'https://artificialanalysis.ai/leaderboards/models'
 REPO_URL = 'https://github.com/brendangerardlucas/softminz'
 
-# AA Intelligence Index v5.0 scientific-computing subset (2026-10-28).
-# v5.0.2 (2026-11): Terminal-Bench 4.1 replaces 4.0 (same 66 tasks, stricter verifiers).
-# Never backfill a versioned benchmark with an older evaluation.
-BATTERY = ['terminalbench_v41', 'frontiercode_v20', 'omniscience_v11_accuracy',
-           'omniscience_v11_non_hallucination', 'hle_diamond',
-           'critpt_v2_hard', 'terminalbench_science']
+# Core 4 benchmarks (5 components with split Omniscience; 4 with combined Net Score):
+#   - Coding Agent Index v2.1 (harness-specific): FrontierCode-AA 2.0, Terminal-Bench 4.1
+#   - Intelligence Index / AA Evaluations (model-reasoning): CritPt v2 (Hard Subset), AA-Omniscience v1.1
+# Optional 5th benchmark via toggle: AA Safety Index (+z or -z).
 # STRICT COMPLETENESS: partial profiles neither score nor enter any z-pool.
+BATTERY_SPLIT = [
+    'frontiercode_v20',
+    'terminalbench_v41',
+    'critpt_v2_hard',
+    'omniscience_v11_accuracy',
+    'omniscience_v11_non_hallucination',
+]
+BATTERY_COMBINED = [
+    'frontiercode_v20',
+    'terminalbench_v41',
+    'critpt_v2_hard',
+    'omniscience_v11_combined',
+]
+BATTERY = BATTERY_SPLIT
+
+VIEWS = [
+    {
+        'key': 'split-off', 'mode': 'split', 'safety': 'off',
+        'battery': list(BATTERY_SPLIT), 'signs': {},
+        'chart': 'softminz_pareto.png',
+        'label': 'separate Omniscience · Safety off',
+    },
+    {
+        'key': 'combined-off', 'mode': 'combined', 'safety': 'off',
+        'battery': list(BATTERY_COMBINED), 'signs': {},
+        'chart': 'softminz_pareto_combined.png',
+        'label': 'combined Omniscience · Safety off',
+    },
+    {
+        'key': 'split-pos', 'mode': 'split', 'safety': 'pos',
+        'battery': BATTERY_SPLIT + ['safety_index'], 'signs': {},
+        'chart': 'softminz_pareto_split-safety-pos.png',
+        'label': 'separate Omniscience · Safety +z',
+    },
+    {
+        'key': 'combined-pos', 'mode': 'combined', 'safety': 'pos',
+        'battery': BATTERY_COMBINED + ['safety_index'], 'signs': {},
+        'chart': 'softminz_pareto_combined-safety-pos.png',
+        'label': 'combined Omniscience · Safety +z',
+    },
+    {
+        'key': 'split-neg', 'mode': 'split', 'safety': 'neg',
+        'battery': BATTERY_SPLIT + ['safety_index'], 'signs': {'safety_index': -1},
+        'chart': 'softminz_pareto_split-safety-neg.png',
+        'label': 'separate Omniscience · Safety −z',
+    },
+    {
+        'key': 'combined-neg', 'mode': 'combined', 'safety': 'neg',
+        'battery': BATTERY_COMBINED + ['safety_index'], 'signs': {'safety_index': -1},
+        'chart': 'softminz_pareto_combined-safety-neg.png',
+        'label': 'combined Omniscience · Safety −z',
+    },
+]
+
 BENCH_LABEL = {
-    'terminalbench_v41': 'Terminal-Bench 4.1',
-    'frontiercode_v20': 'FrontierCode 2.0',
+    'frontiercode_v20': 'FrontierCode-AA 2.0 (Coding Agent)',
+    'terminalbench_v41': 'Terminal-Bench 4.1 (Coding Agent)',
+    'critpt_v2_hard': 'CritPt v2 (Hard Subset)',
     'omniscience_v11_accuracy': 'AA-Omniscience v1.1 — Accuracy',
     'omniscience_v11_non_hallucination': 'AA-Omniscience v1.1 — Non-hallucination',
     'omniscience_v11_combined': 'AA-Omniscience v1.1 — Net Score (combined)',
-    'hle_diamond': 'HLE-Diamond',
-    'critpt_v2_hard': 'CritPt v2 (Hard Subset)',
-    'terminalbench_science': 'Terminal-Bench-Science 0.1',
-    'briefcaseElo': 'AA-Briefcase v1.1',
-    'automationBenchPartialScore': 'AutomationBench-AA',
-    'gdpPdfAllPass': 'GDP.pdf',
+    'safety_index': 'AA Safety Index',
 }
 BENCH_URL = {
-    'terminalbench_v41': BASE + 'terminalbench-4-1',
-    'frontiercode_v20': BASE + 'frontiercode-2-0',
+    'frontiercode_v20': CODING_AGENTS_URL,
+    'terminalbench_v41': CODING_AGENTS_URL,
+    'critpt_v2_hard': BASE + 'critpt-v2',
     'omniscience_v11_accuracy': BASE + 'omniscience',
     'omniscience_v11_non_hallucination': BASE + 'omniscience',
     'omniscience_v11_combined': BASE + 'omniscience',
-    'hle_diamond': BASE + 'hle-diamond',
-    'critpt_v2_hard': BASE + 'critpt-v2',
-    'terminalbench_science': BASE + 'terminal-bench-science',
-    'briefcaseElo': BASE + 'aa-briefcase',
-    'automationBenchPartialScore': BASE + 'automationbench-aa',
-    'gdpPdfAllPass': BASE + 'gdp-pdf',
+    'safety_index': BASE + 'artificial-analysis-safety-index',
 }
 FIELD_MAP = {
     'terminalbench_v41': 'terminalBench41',
@@ -103,141 +143,8 @@ FIELD_MAP = {
     'omniscience_v11_accuracy': 'omniscienceAccuracy',
     'omniscience_v11_non_hallucination': 'omniscienceNonHallucination',
     'omniscience_v11_combined': 'omniscience',
-    'hle_diamond': 'hleDiamond',
     'critpt_v2_hard': 'critptAgenticHard',
-    'terminalbench_science': 'terminalBenchScience',
-    'briefcaseElo': 'briefcaseElo',
-    'automationBenchPartialScore': 'automationBenchPartialScore',
-    'gdpPdfAllPass': 'gdpPdfAllPass',
-    'intelligence_index': 'intelligenceIndex',
-    'analystAgent': 'analystAgent',  # watch-only, never a scoring dimension
-}
-# Primary data source: the /leaderboards/models page embeds the COMPLETE
-# leaderboard model dataset (every available battery field) in its
-# Next.js flight payload. As of 2026-08-18 the individual /evaluations/*
-# pages only embed the top ~30 records plus name stubs for the rest, so
-# scraping them per-page no longer yields the full field. As of 2026-09-10
-# the leaderboard's intelligenceIndexCostPerTask is only an aggregate
-# total — the per-benchmark cost split comes from a /models carrier page
-# (_fetch_cost_breakdown below).
-MODELS_PAGE = 'https://artificialanalysis.ai/leaderboards/models'
-MODELS_DIR = 'https://artificialanalysis.ai/models/'
-
-
-def aggregate_cost(record):
-    value = record.get('intelligenceIndexCostPerTask')
-    if is_number(value):
-        return value
-    if isinstance(value, dict) and isinstance(value.get('cost'), dict):
-        value = value['cost'].get('total')
-        return value if is_number(value) else None
-    return None
-
-
-def _merge_slug_map(dst, src):
-    """Merge AA-published {model id: per-variant slug} pairs, failing closed on drift.
-
-    An id that maps to two slugs, or a slug claimed by two ids, means the source
-    identity semantics changed; joining through such a map could pair a score
-    with the wrong reasoning-effort variant.
-    """
-    taken = {slug: mid for mid, slug in dst.items()}
-    for mid, slug in src.items():
-        if dst.get(mid, slug) != slug:
-            raise ValueError(f'model id {mid} published as both {dst[mid]} and {slug}')
-        if taken.get(slug, mid) != mid:
-            raise ValueError(f'variant slug {slug} published for two model ids')
-        dst[mid] = slug
-        taken[slug] = mid
-    return dst
-
-
-def _rekey_by_id(truth, id2slug):
-    """Translate slug-keyed source rows to model ids; unmappable rows are dropped."""
-    slug2id = {slug: mid for mid, slug in id2slug.items()}
-    return {slug2id[s]: v for s, v in truth.items() if s in slug2id}
-
-
-def _records_by_id(records):
-    """{model id: record} for slug-keyed page records that publish an AA model id."""
-    return {r['id']: r for r in records.values() if isinstance(r.get('id'), str) and r['id']}
-
-
-def _fetch_cost_breakdown(records, max_age_h=12):
-    """Merge exact-id v5 splits and require coverage of all published totals.
-
-    AA 2026-11: leaderboard records carry a UUID ``id`` and a ``release.slug``
-    shared by every reasoning-effort variant, not a per-variant slug. Each
-    ``/models/<release.slug>`` page lists every variant of that release with its
-    per-variant slug, id and complete v5 split. Splits are joined only by exact
-    id, so a split is never copied to a sibling effort variant.
-
-    Returns ({id: split}, source description, {id: per-variant slug}).
-    """
-    wanted = {mid for mid, r in records.items() if aggregate_cost(r) is not None}
-    release_of = {mid: r['release']['slug'] for mid, r in records.items()}
-    merged, slugs, pages, errors = {}, {}, [], []
-
-    def read_release(release):
-        path = DATA / f'model-cost-{release}.html'
-        own = {mid for mid in wanted if release_of[mid] == release}
-
-        def parse(age):
-            page = _records_by_id(extract_records(flight(fetch(MODELS_DIR + release, path, age))))
-            return page, {mid: split for mid, rec in page.items()
-                          if (split := extract_cost_split(rec)) is not None}
-        page, splits = parse(max_age_h)
-        # A cached page can predate a newly listed variant or v5 component.
-        if max_age_h > 0 and not own <= set(splits):
-            page, splits = parse(0)
-        _merge_slug_map(slugs, {mid: rec['slug'] for mid, rec in page.items()})
-        for mid, split in splits.items():
-            if mid in merged and any(abs(split[k] - merged[mid][k]) > 1e-6
-                                     for k in II_BENCHMARK_SLUGS):
-                raise ValueError(f'conflicting cost splits for {mid}')
-            expected = aggregate_cost(records.get(mid, {}))
-            if expected is not None and abs(sum(split.values()) - expected) > 1e-6:
-                raise ValueError(f'cost split disagrees with leaderboard total for {mid}')
-            merged[mid] = split
-        if splits:
-            pages.append(release)
-
-    for release in sorted({release_of[mid] for mid in wanted}):
-        # Release pages also embed other models' records; skip releases already covered.
-        if {mid for mid in wanted if release_of[mid] == release} <= set(merged):
-            continue
-        try:
-            read_release(release)
-        except ValueError as exc:
-            raise SystemExit(f'FATAL: invalid v5 cost source: {exc}') from exc
-        except Exception as exc:
-            errors.append(f'{release}: {exc}')
-        time.sleep(0.25)
-    missing = wanted - set(merged)
-    if not merged or missing:
-        names = sorted(f'{records[mid].get("name", mid)} ({mid})' for mid in missing)
-        detail = f'missing published splits: {", ".join(names)}' if missing else 'no complete v5 splits'
-        raise SystemExit(f'FATAL: {detail}; refusing incomplete cost coverage ({"; ".join(errors)}).')
-    return merged, f'{len(pages)} release pages', slugs
-
-# Per-evaluation pages cross-check the leaderboard scrape using JSON-LD
-# score rows or, when absent, their model payloads:
-# page slug -> (payload field, JSON-LD label).
-PAGES = {
-    'terminalbench-4-1': ('terminalbench_v41', 'Terminal-Bench 4.1'),
-    'frontiercode-2-0': ('frontiercode_v20', 'FrontierCode 2.0'),
-    'omniscience': [
-        ('omniscience_v11_accuracy', 'AA-Omniscience v1.1 Accuracy'),
-        ('omniscience_v11_non_hallucination', 'AA-Omniscience v1.1 Non-Hallucination Rate'),
-        ('omniscience_v11_combined', 'AA-Omniscience v1.1: Net'),
-    ],
-    'hle-diamond': ('hle_diamond', 'HLE-Diamond'),
-    'critpt-v2': ('critpt_v2_hard', 'CritPt v2 (Hard Subset)'),
-    'terminal-bench-science': ('terminalbench_science', 'Terminal-Bench-Science 0.1'),
-    'aa-briefcase': ('briefcaseElo', 'AA-Briefcase'),
-    'automationbench-aa': ('automationBenchPartialScore', 'AutomationBench-AA'),
-    'gdp-pdf': ('gdpPdfAllPass', 'GDP.pdf'),
-    'artificial-analysis-intelligence-index': ('intelligence_index', 'Intelligence Index'),
+    'safety_index': 'safetyIndex',
 }
 # Multi-evaluation pages (e.g. /evaluations/critpt-v2 carries both full critpt-v2
 # and critpt-v2-hard initialModels blocks) require selecting the exact block slug.
@@ -245,25 +152,18 @@ EVAL_BLOCK_SLUG = {
     'critpt-v2': 'critpt-v2-hard',
 }
 
-# Fixed identity of the expensive-workload cost subset, not per-model selection.
-II_COST_SLUGS = {'aa-briefcase', 'terminalbench-4-1', 'frontiercode-2-0',
-                 'terminal-bench-science'}
-# All nine components are required for the aggregate cost cross-check.
-II_TABLE_NAMES = {
-    'AA-Briefcase v1.1': 'aa-briefcase',
-    'AutomationBench-AA': 'automationbench-aa',
-    'GDP.pdf': 'gdp-pdf',
-    'FrontierCode 2.0': 'frontiercode-2-0',
-    'FrontierCode-AA 2.0': 'frontiercode-2-0',
-    'Terminal-Bench 4.1': 'terminalbench-4-1',
-    'Terminal-Bench-Science 0.1': 'terminal-bench-science',
-    'CritPt v2 (Hard Subset)': 'critpt-v2-hard',
-    'AA-Omniscience v1.1': 'omniscience',
-    'HLE-Diamond': 'hle-diamond',
-}
-II_BENCHMARK_SLUGS = set(II_TABLE_NAMES.values())
-COST_LABEL = {slug: label for label, slug in II_TABLE_NAMES.items()}
-COST_SLUG_ALIASES = {}
+
+def component_label(key, signs=None):
+    """Human label for a component, explicitly marking inverted (−z) direction."""
+    base = BENCH_LABEL[key]
+    if key == 'safety_index':
+        return f'{base} (inverted, −z)' if (signs or {}).get(key, 1) < 0 else f'{base} (+z)'
+    return base
+
+
+def _records_by_id(records):
+    """{model id: record} for slug-keyed page records that publish an AA model id."""
+    return {r['id']: r for r in records.values() if isinstance(r.get('id'), str) and r['id']}
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +189,189 @@ def fetch(url, cache_path, max_age_h=12):
 def flight(raw):
     chunks = re.findall(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', raw)
     return ''.join(json.loads('"' + c + '"') for c in chunks)
+
+
+def parse_rsc_chunks(payload):
+    """Parse Next.js RSC flight lines ``<hex_id>:<json_or_text>`` into a chunk map."""
+    chunks = {}
+    for line in payload.splitlines():
+        m = re.match(r'^([0-9a-f]+):(.*)$', line)
+        if not m:
+            continue
+        cid, rest = m.group(1), m.group(2)
+        try:
+            chunks[cid] = json.loads(rest)
+        except Exception:
+            chunks[cid] = rest
+    return chunks
+
+
+def _rsc_step(obj, seg):
+    if isinstance(obj, list) and len(obj) == 4 and obj[0] == '$':
+        if seg == 'props':
+            return obj[3]
+        if seg == 'type':
+            return obj[1]
+        if seg == 'key':
+            return obj[2]
+    if isinstance(obj, dict) and seg in obj:
+        return obj[seg]
+    if isinstance(obj, list):
+        idx = int(seg)
+        if 0 <= idx < len(obj):
+            return obj[idx]
+    raise ValueError(f'unresolvable RSC path segment {seg!r}')
+
+
+def resolve_rsc_refs(value, chunks, _depth=0):
+    """Resolve Next.js RSC path references (e.g. ``$6a:props:children:props:rows:0``)."""
+    if _depth > 30:
+        raise ValueError('RSC reference nesting limit exceeded')
+    if isinstance(value, str) and value.startswith('$'):
+        if ':' in value:
+            parts = value[1:].split(':')
+            if parts[0] not in chunks:
+                raise ValueError(f'missing RSC chunk {parts[0]!r} for {value!r}')
+            cur = chunks[parts[0]]
+            for seg in parts[1:]:
+                cur = _rsc_step(cur, seg)
+            return resolve_rsc_refs(cur, chunks, _depth + 1)
+        if len(value) >= 2 and value[1:] in chunks:
+            return resolve_rsc_refs(chunks[value[1:]], chunks, _depth + 1)
+    if isinstance(value, list):
+        return [resolve_rsc_refs(item, chunks, _depth + 1) for item in value]
+    if isinstance(value, dict):
+        return {k: resolve_rsc_refs(v, chunks, _depth + 1) for k, v in value.items()}
+    return value
+
+
+def coding_agent_records(payload):
+    """Extract {row_id: candidate_dict} from AA /agents/coding-agents ``benchmarkRows``.
+
+    Resolves RSC path references, validates unique row ids and display labels,
+    checks ``indexScore`` against the weighted eval rewards, and reads
+    FrontierCode-AA 2.0, Terminal-Bench 4.1, and Coding Agent cost per task.
+    """
+    marker = '"benchmarkRows":'
+    count = payload.count(marker)
+    if count != 1:
+        raise ValueError(f'expected one benchmarkRows array, found {count}')
+    start = re.compile(r'\s*').match(payload, payload.index(marker) + len(marker)).end()
+    raw_rows, _ = json.JSONDecoder().raw_decode(payload, start)
+    if not isinstance(raw_rows, list) or not raw_rows:
+        raise ValueError('benchmarkRows is empty or not a list')
+    chunks = parse_rsc_chunks(payload)
+    rows = [resolve_rsc_refs(item, chunks) for item in raw_rows]
+    out, seen_labels = {}, set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f'non-object benchmarkRow: {type(row).__name__}')
+        rid = row.get('id')
+        label = row.get('displayLabel')
+        if not isinstance(rid, str) or not rid:
+            raise ValueError(f'coding-agent row without id: {label!r}')
+        if not isinstance(label, str) or not label:
+            raise ValueError(f'coding-agent row {rid} without displayLabel')
+        if rid in out:
+            raise ValueError(f'duplicate coding-agent row id {rid}')
+        if label in seen_labels:
+            raise ValueError(f'duplicate coding-agent displayLabel {label!r}')
+        seen_labels.add(label)
+
+        evals = row.get('evals')
+        if not isinstance(evals, list):
+            raise ValueError(f'coding-agent row {rid} missing evals list')
+        eval_scores = {}
+        wsum = wtot = 0.0
+        for ev in evals:
+            if not isinstance(ev, dict):
+                continue
+            ds = ev.get('datasetIndexName')
+            mean = ev.get('mean') if isinstance(ev.get('mean'), dict) else {}
+            reward = mean.get('reward')
+            weight = ev.get('weight')
+            if isinstance(ds, str) and is_number(reward) and 0.0 <= reward <= 1.0:
+                eval_scores[ds] = float(reward)
+                if is_number(weight) and weight > 0:
+                    wsum += float(weight) * float(reward)
+                    wtot += float(weight)
+        idx_score = row.get('indexScore')
+        if is_number(idx_score) and wtot > 0:
+            if not math.isclose(wsum / wtot, float(idx_score), abs_tol=1e-6, rel_tol=0.0):
+                raise ValueError(f'coding-agent indexScore contradicts eval rewards for {label!r}')
+
+        is_router = bool(row.get('isRouter'))
+        model_obj = row.get('model') if isinstance(row.get('model'), dict) else None
+        model_name = None if (is_router or not model_obj) else model_obj.get('name')
+        if model_name is not None and (not isinstance(model_name, str) or not model_name.strip()):
+            model_name = None
+
+        row_mean = row.get('mean') if isinstance(row.get('mean'), dict) else {}
+        raw_cost = row_mean.get('costUsd')
+        cost_task = float(raw_cost) if is_number(raw_cost) and raw_cost > 0 else None
+
+        rec = {
+            'name': label,
+            'agent_name': row.get('agentName') or '',
+            'model_name': model_name,
+            'is_router': is_router,
+            'is_unavailable': bool(row.get('isUnavailable')),
+            'cost_task': cost_task,
+        }
+        if 'frontiercode-v2.0' in eval_scores:
+            rec['frontiercode_v20'] = eval_scores['frontiercode-v2.0']
+        if 'terminal-bench-v4' in eval_scores:
+            rec['terminalbench_v41'] = eval_scores['terminal-bench-v4']
+        out[rid] = rec
+    return out
+
+
+CA_TABLE_NAMES = {
+    'FrontierCode-AA 2.0': 'frontiercode-2-0',
+    'FrontierCode 2.0': 'frontiercode-2-0',
+    'Terminal-Bench 4.1': 'terminalbench-4-1',
+}
+
+
+def parse_coding_agent_methodology(raw):
+    """Parse Coding Agent Index version and required benchmark task counts."""
+    text = _td_text(raw)
+    m_ver = re.search(r'Coding Agent Index\s+v(\d+\.\d+)', text)
+    version = m_ver.group(1) if m_ver else None
+    tasks = {}
+    for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', raw, re.S):
+        cells = [_td_text(c) for c in re.findall(r'<td[^>]*>(.*?)</td>', tr, re.S)]
+        if len(cells) < 3:
+            continue
+        slug = CA_TABLE_NAMES.get(cells[0])
+        if slug is None:
+            continue
+        m_t = re.search(r'^(\d[\d,]*)', cells[2])
+        if m_t:
+            tasks[slug] = int(m_t.group(1).replace(',', ''))
+    return {'version': version, 'tasks': tasks}
+
+
+def load_coding_agent_methodology(cache_dir, max_age_h=12):
+    """Verify AA Coding Agent Index v2.1 includes FrontierCode-AA 2.0 and Terminal-Bench 4.1."""
+    DATA.mkdir(exist_ok=True)
+    try:
+        raw = fetch(CODING_AGENTS_METHOD_URL,
+                    pathlib.Path(cache_dir) / 'coding-agents-methodology.html',
+                    max_age_h)
+    except Exception as exc:
+        print(f'FATAL: could not fetch AA Coding Agents methodology page: {exc}', file=sys.stderr)
+        sys.exit(1)
+    parsed = parse_coding_agent_methodology(raw)
+    required = {'frontiercode-2-0', 'terminalbench-4-1'}
+    tasks = parsed['tasks']
+    if (parsed['version'] != '2.1' or set(tasks) != required
+            or any(type(v) is not int or v <= 0 for v in tasks.values())):
+        print(f'FATAL: AA Coding Agents methodology unparseable or drifted '
+              f'(version={parsed["version"]!r}, tasks={tasks}). Refusing to publish.',
+              file=sys.stderr)
+        sys.exit(1)
+    return parsed, f'live (AA Coding Agent Index v{parsed["version"]} methodology page, parsed this run)'
 
 
 def extract_records(payload):
@@ -483,29 +566,10 @@ def jsonld_scores(raw, label):
 SCORE_SLUGS = {
     'terminalBench41': 'terminalbench-4-1',
     'frontierCode20': 'frontiercode-2-0',
-    'hleDiamond': 'hle-diamond',
     'critptAgenticHard': 'critpt-v2-hard',
-    'terminalBenchScience': 'terminal-bench-science',
-    'analystAgent': 'aa-analyst-agent',
     'omniscienceAccuracy': 'omniscience-accuracy',
     'omniscienceNonHallucination': 'omniscience-non-hallucination',
-    'briefcaseElo': 'aa-briefcase',
-    'automationBenchPartialScore': 'automationbench-aa',
-    'gdpPdfAllPass': 'gdp-pdf',
 }
-
-# Full AA v5 suite: the seven science components plus the three remaining
-# benchmark components. Omniscience still contributes accuracy and
-# non-hallucination separately, so nine benchmarks yield ten components.
-BATTERY_ALL = BATTERY + ['briefcaseElo', 'automationBenchPartialScore',
-                         'gdpPdfAllPass']
-
-def _combined_battery(battery):
-    return [component for component in battery if component not in
-            ('omniscience_v11_accuracy', 'omniscience_v11_non_hallucination')] + ['omniscience_v11_combined']
-
-BATTERY_COMBINED = _combined_battery(BATTERY)
-BATTERY_ALL_COMBINED = _combined_battery(BATTERY_ALL)
 
 
 def is_number(value):
@@ -530,7 +594,8 @@ def _score_value(record, key):
                 rate = breakdown.get('hallucinationRate')
                 value = 1. - rate if is_number(rate) and 0. <= rate <= 1. else None
     if (not is_number(value) or (key in components and not 0. <= value <= 1.)
-            or (key == 'omniscience' and not -100. <= value <= 100.)):
+            or (key == 'omniscience' and not -100. <= value <= 100.)
+            or (key == 'safetyIndex' and not 0. <= value <= 100.)):
         return None
     return value
 
@@ -555,8 +620,109 @@ def _evaluation_score(record, field, scoped=False):
     if key == 'omniscience':
         cand = record.get('score')
         return cand if is_number(cand) and -100. <= cand <= 100. else None
+    if key == 'safetyIndex':
+        cand = record.get('safetyIndex')
+        if not is_number(cand):
+            cand = record.get('score')
+        return cand if is_number(cand) and 0. <= cand <= 100. else None
     cand = record.get('score')
     return cand if is_number(cand) else None
+
+
+def parse_eval_api(raw, kind):
+    """Parse AA public ``/api/evaluations/<slug>/models`` JSON into ``{id: dict}``.
+
+    Enforces unique non-empty ``id`` and ``name`` across records, strict score
+    bounds, Omniscience Net Score formula consistency, and Safety Index
+    ``safetyIndex == score`` consistency.
+    """
+    items = json.loads(raw)
+    if not isinstance(items, list) or not items:
+        raise ValueError(f'{kind} API payload is empty or not a list')
+    out, seen_names = {}, set()
+    for rec in items:
+        if not isinstance(rec, dict):
+            raise ValueError(f'non-object record in {kind} API payload')
+        mid = rec.get('id')
+        name = rec.get('name')
+        if not isinstance(mid, str) or not mid:
+            raise ValueError(f'{kind} API record missing id: {name!r}')
+        if not isinstance(name, str) or not name:
+            raise ValueError(f'{kind} API record {mid} missing name')
+        if mid in out:
+            raise ValueError(f'duplicate id {mid} in {kind} API payload')
+        if name in seen_names:
+            raise ValueError(f'duplicate name {name!r} in {kind} API payload')
+        seen_names.add(name)
+
+        entry = {'id': mid, 'name': name, 'slug': rec.get('slug'),
+                 'deprecated': bool(rec.get('deprecated'))}
+        if kind == 'omniscience':
+            acc = rec.get('accuracy')
+            halluc = rec.get('hallucinationRate')
+            net = rec.get('score')
+            if is_number(acc) and 0.0 <= acc <= 1.0:
+                entry['omniscience_v11_accuracy'] = float(acc)
+            if is_number(halluc) and 0.0 <= halluc <= 1.0:
+                entry['omniscience_v11_non_hallucination'] = float(1.0 - halluc)
+            if is_number(net) and -100.0 <= net <= 100.0:
+                entry['omniscience_v11_combined'] = float(net)
+            if all(k in entry for k in ('omniscience_v11_accuracy',
+                                        'omniscience_v11_non_hallucination',
+                                        'omniscience_v11_combined')):
+                a = entry['omniscience_v11_accuracy']
+                nh = entry['omniscience_v11_non_hallucination']
+                expected = 100.0 * (a - (1.0 - a) * (1.0 - nh))
+                if not math.isclose(entry['omniscience_v11_combined'], expected,
+                                    abs_tol=1e-6, rel_tol=0.0):
+                    raise ValueError(f'AA-Omniscience v1.1 net contradicts components for {name!r}')
+        elif kind == 'critpt-v2-hard':
+            sc = rec.get('score')
+            if is_number(sc) and 0.0 <= sc <= 1.0:
+                entry['critpt_v2_hard'] = float(sc)
+        elif kind == 'safety-index':
+            si = rec.get('safetyIndex')
+            sc = rec.get('score')
+            if si is not None:
+                if not is_number(si) or not (0.0 <= si <= 100.0):
+                    raise ValueError(f'invalid safetyIndex {si!r} for {name!r}')
+                if sc is not None:
+                    if not is_number(sc) or not math.isclose(float(si), float(sc), abs_tol=1e-6, rel_tol=0.0):
+                        raise ValueError(f'safetyIndex {si!r} disagrees with score {sc!r} for {name!r}')
+                entry['safety_index'] = float(si)
+        else:
+            raise ValueError(f'unknown evaluation API kind: {kind!r}')
+        out[mid] = entry
+    return out
+
+
+def validate_name_id_consistency(*id_maps):
+    """Fail closed if the same model display name maps to two different AA UUIDs across sources."""
+    name_to_id = {}
+    for mapping in id_maps:
+        for mid, rec in mapping.items():
+            name = rec.get('name')
+            if not isinstance(name, str) or not name:
+                continue
+            prev = name_to_id.get(name)
+            if prev is not None and prev != mid:
+                raise ValueError(f'model name {name!r} maps to conflicting AA ids {prev} vs {mid}')
+            name_to_id[name] = mid
+    return len(name_to_id)
+
+
+def _cross_check_field(primary, reference, field, tol=1e-6):
+    checked = bad = 0
+    for mid, ref_val in reference.items():
+        if ref_val is None or mid not in primary:
+            continue
+        got = primary[mid].get(field)
+        if got is None:
+            continue
+        checked += 1
+        if abs(float(got) - float(ref_val)) > tol:
+            bad += 1
+    return checked, bad
 
 
 def validate_omniscience_consistency(records):
@@ -575,174 +741,147 @@ def validate_omniscience_consistency(records):
     return checked
 
 
-def extract_cost_split(record):
-    """Return an exact v5 split; missing data is unavailable, contradictions fatal."""
-    cost = record.get('intelligenceIndexCostPerTask')
-    if not isinstance(cost, dict) or not isinstance(cost.get('evaluations'), list):
-        return None
-    split = {}
-    for item in cost['evaluations']:
-        if not isinstance(item, dict) or not isinstance(item.get('slug'), str):
-            return None
-        slug = COST_SLUG_ALIASES.get(item['slug'], item['slug'])
-        value = item.get('weightedCostPerTask')
-        if slug in split:
-            raise ValueError(f'duplicate cost component: {slug}')
-        if not is_number(value) or value < 0:
-            return None
-        split[slug] = value
-    if set(split) != II_BENCHMARK_SLUGS:
-        return None
-    aggregate = cost.get('cost')
-    total = aggregate.get('total') if isinstance(aggregate, dict) else None
-    if not is_number(total) or total < 0:
-        return None
-    if not math.isclose(sum(split.values()), total, rel_tol=0., abs_tol=1e-6):
-        raise ValueError('v5 cost split disagrees with its carrier aggregate')
-    return split
+def scrape(max_age_h=12, ca_meta=None):
+    """Scrape AA Coding Agents v2.1, Intelligence Index (Omniscience & CritPt v2 Hard),
+    and AA Safety Index, cross-checking every source fail-closed.
 
-
-def cost_per_task(weighted, ii_weights):
-    """Deweight and task-count-average the same four workloads for every model."""
-    total, tasks = 0.0, 0
-    for slug in sorted(II_COST_SLUGS):
-        cost = weighted.get(slug)
-        info = ii_weights.get(slug, {})
-        weight, count = info.get('weight'), info.get('tasks')
-        if (not is_number(cost) or cost < 0 or not is_number(weight) or weight <= 0
-                or type(count) is not int or count <= 0):
-            return None
-        total += (cost / weight) * count
-        tasks += count
-    return total / tasks if tasks and total > 0 else None
-
-
-def scrape(max_age_h=12, ii_weights=None):
-    models = collections.defaultdict(dict)
+    Returns ({coding_agent_row_id: candidate_dict}, report_dict).
+    """
     report = {}
-    if not ii_weights:
-        raise ValueError('ii_weights is required — call load_ii_benchmarks() first')
+    if not ca_meta or ca_meta.get('version') != '2.1':
+        raise ValueError('ca_meta (Coding Agent Index v2.1) is required — call load_coding_agent_methodology() first')
 
-    # --- primary scrape: the complete model dataset from /leaderboards/models,
-    # keyed by AA's UUID model id (see leaderboard_records).
+    # 1. Primary candidate universe: AA Coding Agent Index v2.1 benchmarkRows
     try:
-        raw = fetch(MODELS_PAGE, DATA / 'leaderboards-models.html', max_age_h)
-        records = leaderboard_records(flight(raw))
-    except Exception as e:
-        report['leaderboards/models'] = f'FAILED: {e}'
-        return dict(models), report
-    if not records:
-        report['leaderboards/models'] = 'FAILED: 0 records extracted'
-        return dict(models), report
-    net_checked = validate_omniscience_consistency(records)
-    if not net_checked:
-        raise ValueError('AA-Omniscience v1.1 net consistency check unavailable')
-    report['omniscience/net-formula'] = f'validated ({net_checked} leaderboard triples)'
+        ca_raw = fetch(CODING_AGENTS_URL, DATA / 'coding-agents.html', max_age_h)
+        ca_text = _td_text(ca_raw)
+        if ('Coding Agent Index v2.1' not in ca_text
+                or 'FrontierCode-AA 2.0' not in ca_text
+                or 'Terminal-Bench 4.1' not in ca_text):
+            raise ValueError('coding-agents page missing expected v2.1 / FrontierCode-AA 2.0 / Terminal-Bench 4.1 markers')
+        candidates = coding_agent_records(flight(ca_raw))
+    except Exception as exc:
+        report['agents/coding-agents'] = f'FAILED: {exc}'
+        return {}, report
+    fc_n = sum(1 for c in candidates.values() if 'frontiercode_v20' in c)
+    tb_n = sum(1 for c in candidates.values() if 'terminalbench_v41' in c)
+    cost_n = sum(1 for c in candidates.values() if c.get('cost_task') is not None)
+    report['agents/coding-agents'] = (
+        f'validated ({len(candidates)} rows — frontiercode_v20:{fc_n}, '
+        f'terminalbench_v41:{tb_n}, priced:{cost_n}, indexScore verified)')
 
-    counts = collections.Counter()
-    for s, rec in records.items():
-        nm = rec.get('name') or rec.get('shortName') or s
-        models[s].setdefault('name', nm)
-        for f, key in FIELD_MAP.items():
-            v = _score_value(rec, key)
-            if isinstance(v, (int, float)):
-                models[s][f] = float(v)
-                counts[f] += 1
-        # leaderboard cost is an II-weighted aggregate, not the
-        # per-benchmark split: keep it only as a cross-check of the split
-        # fetched below (sum of split must equal the published total).
-        total = aggregate_cost(rec)
-        if total is not None:
-            models[s]['_ii_cost_total'] = total
-    # AA public model-page payloads carry per-benchmark splits. Release pages list
-    # every variant: require every leaderboard aggregate-bearing model to have its
-    # own exact-id validated v5 split.
-    costmap, carrier, id2slug = _fetch_cost_breakdown(records, max_age_h)
-    n_checked = n_bad = 0
-    for s, weighted in costmap.items():
-        if s not in models:
-            continue
-        cost = cost_per_task(weighted, ii_weights)
-        if cost is not None:
-            models[s]['cost_task'] = cost
-            counts['cost_task'] += 1
-        exp = models[s].pop('_ii_cost_total', None)
-        if exp is not None:
-            n_checked += 1
-            if abs(sum(weighted.values()) - exp) > 1e-6:
-                n_bad += 1
-    if n_bad:
-        print(f'FATAL: cost split sums disagree with leaderboard totals '
-              f'({n_bad}/{n_checked}). Cost semantics drifted — refusing to publish.',
-              file=sys.stderr)
-        sys.exit(1)
-    source_zeros = sum(1 for s, split in costmap.items() if s in models and sum(split.values()) == 0)
-    report['models/release pages'] = (f'v5 cost split from {carrier} ({len(costmap)} complete source splits, '
-                                       f'{n_checked} leaderboard totals cross-checked, '
-                                       f'{counts["cost_task"]} positive leaderboard prices, '
-                                       f'{source_zeros} source-zero prices excluded)')
-    report['leaderboards/models'] = (
-        f'{len(records)} records — '
-        + ', '.join(f'{f}:{counts[f]}' for f in FIELD_MAP if counts[f]))
+    # 2. Active Intelligence Index leaderboard (cross-check anchor for Omniscience & CritPt v2 Hard)
+    try:
+        lb_raw = fetch(MODELS_PAGE, DATA / 'leaderboards-models.html', max_age_h)
+        lb_records = leaderboard_records(flight(lb_raw))
+        net_checked = validate_omniscience_consistency(lb_records)
+        if not net_checked:
+            raise ValueError('AA-Omniscience v1.1 net consistency check unavailable')
+        report['leaderboards/models'] = f'validated ({len(lb_records)} active records, {net_checked} Omniscience triples)'
+    except Exception as exc:
+        report['leaderboards/models'] = f'FAILED: {exc}'
+        return {}, report
 
-    # --- cross-validation: JSON-LD score rows when available; otherwise
-    # the evaluation page's own model payload. AA's JSON-LD now sometimes
-    # contains only Dataset metadata, without any numeric score rows.
-    # Evaluation-page records publish the same UUID id as the leaderboard, so
-    # joins are by exact id; slug-keyed JSON-LD rows are translated through the
-    # AA-published id<->slug pairs, never by matching shared release slugs.
-    # Mismatches reject that benchmark's values.
-    for slug, page_checks in PAGES.items():
-        checks = page_checks if isinstance(page_checks, list) else [page_checks]
-        def report_key(field):
-            return f'{slug}/{field}' if len(checks) > 1 else slug
+    # 3. Full public evaluation JSON APIs (covering active + deprecated Coding Agent models)
+    eval_apis = {}
+    api_specs = [
+        ('omniscience', 'omniscience', 'api-omniscience.json'),
+        ('critpt-v2-hard', 'critpt-v2-hard', 'api-critpt-v2-hard.json'),
+        ('artificial-analysis-safety-index', 'safety-index', 'api-safety-index.json'),
+    ]
+    for api_slug, kind, filename in api_specs:
         try:
-            raw = fetch(BASE + slug, DATA / f'{slug}.html', max_age_h)
+            raw = fetch(EVAL_API_BASE + f'{api_slug}/models', DATA / filename, max_age_h)
+            eval_apis[kind] = parse_eval_api(raw, kind)
+            report[f'api/{api_slug}'] = f'loaded ({len(eval_apis[kind])} models)'
         except Exception as exc:
-            for field, label in checks:
-                report[report_key(field)] = f'validation FAILED: {exc}'
-            time.sleep(0.5)
+            report[f'api/{api_slug}'] = f'FAILED: {exc}'
+            eval_apis[kind] = {}
+        time.sleep(0.25)
+
+    # Verify cross-source exact model-name -> UUID identity uniqueness.
+    try:
+        n_ident = validate_name_id_consistency(lb_records, *eval_apis.values())
+        report['identity/name-uuid'] = f'validated ({n_ident} unique names, 0 conflicts)'
+    except Exception as exc:
+        report['identity/name-uuid'] = f'FAILED: {exc}'
+        return {}, report
+
+    # 4. Cross-check Omniscience & CritPt v2 Hard APIs against /leaderboards/models by UUID id
+    lb_field_checks = [
+        ('omniscience', 'omniscience_v11_accuracy', 'omniscienceAccuracy'),
+        ('omniscience', 'omniscience_v11_non_hallucination', 'omniscienceNonHallucination'),
+        ('omniscience', 'omniscience_v11_combined', 'omniscience'),
+        ('critpt-v2-hard', 'critpt_v2_hard', 'critptAgenticHard'),
+    ]
+    for kind, field, lb_key in lb_field_checks:
+        ref = {mid: _score_value(rec, lb_key) for mid, rec in lb_records.items()}
+        checked, bad = _cross_check_field(eval_apis[kind], ref, field)
+        rkey = f'leaderboard-check/{field}'
+        if checked and bad:
+            for rec in eval_apis[kind].values():
+                rec.pop(field, None)
+            report[rkey] = f'REJECTED ({bad}/{checked} mismatched vs /leaderboards/models)'
+        elif not checked:
+            report[rkey] = 'validation UNAVAILABLE (no overlapping leaderboard scores)'
+        else:
+            report[rkey] = f'validated ({checked} checked vs /leaderboards/models)'
+
+    # 5. Cross-check all three evaluation APIs against their SSR /evaluations/* pages
+    ssr_specs = [
+        ('omniscience', 'omniscience', None, [
+            'omniscience_v11_accuracy',
+            'omniscience_v11_non_hallucination',
+            'omniscience_v11_combined',
+        ]),
+        ('critpt-v2', 'critpt-v2-hard', EVAL_BLOCK_SLUG.get('critpt-v2'), ['critpt_v2_hard']),
+        ('artificial-analysis-safety-index', 'safety-index', None, ['safety_index']),
+    ]
+    for page_slug, kind, block_slug, fields in ssr_specs:
+        try:
+            raw = fetch(BASE + page_slug, DATA / f'{page_slug}.html', max_age_h)
+            parsed, scoped = evaluation_records(flight(raw), page_slug=page_slug, block_slug=block_slug)
+        except Exception as exc:
+            for field in fields:
+                report[f'ssr-check/{field}'] = f'validation FAILED: {exc}'
+            time.sleep(0.25)
             continue
-        eval_records = None
-        eval_scoped = False
-        for field, label in checks:
-            key = report_key(field)
-            try:
-                if eval_records is None:
-                    parsed, scoped = evaluation_records(
-                        flight(raw), page_slug=slug, block_slug=EVAL_BLOCK_SLUG.get(slug))
-                    _merge_slug_map(id2slug, {mid: rec['slug'] for mid, rec in parsed.items()})
-                    eval_records, eval_scoped = parsed, scoped
-                truth = _rekey_by_id(jsonld_scores(raw, label), id2slug)
-                source = 'JSON-LD'
-                if not truth:
-                    truth = {mid: value for mid, rec in eval_records.items()
-                             if (value := _evaluation_score(rec, field, scoped=eval_scoped)) is not None}
-                    source = 'evaluation-page payload (JSON-LD score rows unavailable)'
-                checked = bad = 0
-                for s, exp in truth.items():
-                    got = models.get(s, {}).get(field)
-                    if got is None:
-                        continue
-                    checked += 1
-                    if abs(got - exp) > 1e-6:
-                        bad += 1
-                if checked and bad:
-                    for s in models:
-                        models[s].pop(field, None)
-                    report[key] = f'REJECTED ({bad}/{checked} mismatched vs {source})'
-                elif not checked:
-                    report[key] = 'validation UNAVAILABLE (no overlapping source scores)'
-                else:
-                    report[key] = f'validated ({checked} checked vs {source})'
-            except Exception as exc:
-                report[key] = f'validation FAILED: {exc}'
-        time.sleep(0.5)
-    # Per-variant slugs are kept only where AA publishes them next to the id.
-    for mid, variant_slug in id2slug.items():
-        if mid in models:
-            models[mid]['variant_slug'] = variant_slug
-    return dict(models), report
+        for field in fields:
+            ref = {mid: _evaluation_score(rec, field, scoped=scoped) for mid, rec in parsed.items()}
+            checked, bad = _cross_check_field(eval_apis[kind], ref, field)
+            rkey = f'ssr-check/{field}'
+            if checked and bad:
+                for rec in eval_apis[kind].values():
+                    rec.pop(field, None)
+                report[rkey] = f'REJECTED ({bad}/{checked} mismatched vs /evaluations/{page_slug})'
+            elif not checked:
+                report[rkey] = f'validation UNAVAILABLE (no overlapping scores on /evaluations/{page_slug})'
+            else:
+                report[rkey] = f'validated ({checked} checked vs /evaluations/{page_slug})'
+        time.sleep(0.25)
+
+    # 6. Exact-name join from Coding Agent candidate model_name -> Omniscience, CritPt v2 Hard, Safety Index
+    omni_by_name = {rec['name']: rec for rec in eval_apis['omniscience'].values()}
+    critpt_by_name = {rec['name']: rec for rec in eval_apis['critpt-v2-hard'].values()}
+    safety_by_name = {rec['name']: rec for rec in eval_apis['safety-index'].values()}
+
+    for rid, cand in candidates.items():
+        mname = cand.get('model_name')
+        if not mname or cand.get('is_router'):
+            continue
+        om = omni_by_name.get(mname)
+        if om:
+            for field in ('omniscience_v11_accuracy', 'omniscience_v11_non_hallucination', 'omniscience_v11_combined'):
+                if field in om:
+                    cand[field] = om[field]
+        cp = critpt_by_name.get(mname)
+        if cp and 'critpt_v2_hard' in cp:
+            cand['critpt_v2_hard'] = cp['critpt_v2_hard']
+        si = safety_by_name.get(mname)
+        if si and 'safety_index' in si:
+            cand['safety_index'] = si['safety_index']
+
+    return candidates, report
 
 
 # ---------------------------------------------------------------------------
@@ -754,129 +893,51 @@ def _td_text(td):
     return htmllib.unescape(re.sub(r'<[^>]+>', '', td)).strip()
 
 
-def parse_ii_methodology_weights(raw):
-    """Parse {slug: {'weight': float, 'tasks': int}} from the methodology
-    page HTML (table columns: Evaluation | Questions | ... | Weighting)."""
-    weights = {}
-    for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', raw, re.S):
-        cells = re.findall(r'<td[^>]*>(.*?)</td>', tr, re.S)
-        if not cells:
-            continue
-        texts = [_td_text(c) for c in cells]
-        slug = eval_idx = None
-        for i, t in enumerate(texts):
-            if t in II_TABLE_NAMES:
-                slug, eval_idx = II_TABLE_NAMES[t], i
-                break
-        if slug is None or eval_idx is None or eval_idx + 1 >= len(texts):
-            continue
-        weight_cell = next((t for t in texts if t.endswith('%')), None)
-        if weight_cell is None:
-            continue
-        m = re.search(r'^(\d[\d,]*)', texts[eval_idx + 1])
-        if not m:
-            continue
-        weights[slug] = {'weight': float(weight_cell.rstrip('%')) / 100.0,
-                         'tasks': int(m.group(1).replace(',', ''))}
-    return weights
-
-
-def load_ii_benchmarks(cache_dir, max_age_h=12):
-    """Load II weights/task counts live from AA. Returns (dict, source_str).
-
-    No fallback: if the page cannot be fetched or its table parsed, the run
-    DIES rather than publish costs computed from stale weights. Requires
-    every cost benchmark present with a positive weight."""
-    DATA.mkdir(exist_ok=True)
-    try:
-        raw = fetch(II_METHOD_URL, pathlib.Path(cache_dir) / 'methodology.html', max_age_h)
-    except Exception as e:
-        print(f'FATAL: could not fetch AA methodology page: {e}', file=sys.stderr)
-        sys.exit(1)
-    parsed = parse_ii_methodology_weights(raw)
-    missing = II_BENCHMARK_SLUGS - set(parsed)
-    valid_version = bool(re.search(r'Intelligence Index v5\.0', _td_text(raw)))
-    if (not valid_version or missing or set(parsed) != II_BENCHMARK_SLUGS
-            or any(not is_number(v['weight']) or v['weight'] <= 0
-                   or type(v['tasks']) is not int or v['tasks'] <= 0 for v in parsed.values())
-            or not math.isclose(sum(v['weight'] for v in parsed.values()), 1., abs_tol=1e-6)):
-        print(f'FATAL: AA methodology table unparseable or incomplete '
-              f'(missing: {sorted(missing) or "none"}; parsed {len(parsed)} rows). '
-              f'Refusing to publish costs from stale weights.', file=sys.stderr)
-        sys.exit(1)
-    return parsed, 'live (AA v5.0.2 methodology page, parsed this run)'
-
-
 # ---------------------------------------------------------------------------
 # Scoring
 # ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# AA-AnalystAgent watch (user directive 2026-09-05): NOT scored (30-model
-# frontier-only coverage; not yet representative). This standing check logs
-# coverage every run; the directive is to strongly consider adding it to the
-# battery once AA publishes broad evaluation.
-# ---------------------------------------------------------------------------
-ANALYST_AGENT_WATCH_THRESHOLD = 100
-
-
-def _watch_analyst_agent(models):
-    n = sum(1 for d in models.values() if d.get('analystAgent') is not None)
-    total = len(models)
-    line = (f'analystAgent watch: {n}/{total} models evaluated '
-            f'(threshold {ANALYST_AGENT_WATCH_THRESHOLD})')
-    if n >= ANALYST_AGENT_WATCH_THRESHOLD:
-        line += ' — THRESHOLD REACHED: strongly consider adding to battery'
-    print(line, file=sys.stderr)
-    return n
-
-
 def _tie(row):
-    """Tie-break for equal displayed scores: model name, then the stable model key.
-
-    Model keys are AA UUIDs since 2026-11, so ordering ties by key alone would
-    look arbitrary; names keep tied rows in the readable order slugs used to give.
-    """
+    """Tie-break for equal displayed scores: display name, then stable row key."""
     return (str(row.get('name', '')).casefold(), row['slug'])
 
 
-def zscore_battery(models, battery=BATTERY):
-    """Normalize every dimension over the same complete cohort; score all components or none."""
+def zscore_battery(models, battery=BATTERY, signs=None):
+    """Normalize every component over the exact same surviving complete cohort.
+
+    Only candidates with finite scores on ALL components in ``battery`` enter
+    any normalization pool or receive a SoftMinZ score. ``signs`` may specify
+    ``-1`` for a component (e.g. AA Safety Index in inverted ``-z`` mode),
+    which negates that component's z-score before SoftMinZ aggregation.
+    """
+    signs = signs or {}
     rows = []
     for slug, d in models.items():
-        r = {'slug': slug, 'name': d.get('name', slug), 'variant_slug': d.get('variant_slug')}
+        r = {'slug': slug, 'name': d.get('name', slug)}
         for f in battery:
             r[f] = d.get(f)
         r['cost_task'] = d.get('cost_task')
-        r['ii'] = d.get('intelligence_index')
         rows.append(r)
 
-    # z-pools: STRICT — only models with the complete battery contribute
-    # to the mean/SD (partial profiles neither receive a score nor move
-    # the statistics).
     complete = [r for r in rows if all(is_number(r.get(f)) for f in battery)]
     zstats = {}
     for f in battery:
         vals = [r[f] for r in complete]
         if len(vals) >= 5:
             mu = sum(vals) / len(vals)
-            # Sample SD (Bessel-corrected, n-1): the measured field is treated
-            # as a sample of the evaluations one actually encounters, so the
-            # z-scale estimates the underlying spread rather than describing
-            # only today's cohort.
             sd = (sum((v - mu) ** 2 for v in vals) / (len(vals) - 1)) ** 0.5
             if sd > 0:
                 zstats[f] = (mu, sd)
 
-    n = len(battery)
+    k_count = len(battery)
     for r in rows:
         r['zscores'] = {}
-        for f in battery:
-            if is_number(r.get(f)) and f in zstats:
-                r['zscores'][f] = (r[f] - zstats[f][0]) / zstats[f][1]
         r['battery_ok'] = all(is_number(r.get(f)) for f in battery)
         if r['battery_ok'] and set(zstats) == set(battery):
-            zs = list(r['zscores'].values())
-            r['softminz'] = round(-math.log(sum(math.exp(-z) for z in zs) / n), 2)
+            for f in battery:
+                sign = float(signs.get(f, 1.0))
+                r['zscores'][f] = sign * (r[f] - zstats[f][0]) / zstats[f][1]
+            zs = [r['zscores'][f] for f in battery]
+            r['softminz'] = round(-math.log(sum(math.exp(-z) for z in zs) / k_count), 2)
         else:
             r['softminz'] = None
 
@@ -902,12 +963,12 @@ def pareto(items, xkey, ykey):
 # ---------------------------------------------------------------------------
 # Chart
 # ---------------------------------------------------------------------------
-def make_chart(ranked, front, out_path):
+def make_chart(ranked, front, out_path, title_suffix=''):
     pts = [r for r in ranked if r.get('cost_task') and r.get('softminz') is not None]
-    fig, ax = plt.subplots(figsize=(11.5, 6.8))
+    fig, ax = plt.subplots(figsize=(11.8, 6.8))
     ax.scatter([r['cost_task'] for r in pts], [r['softminz'] for r in pts],
-               s=30, color='#c7d0d9', alpha=0.75, zorder=2,
-               label=f'Other models (n={len(pts) - len(front)})')
+               s=36, color='#c7d0d9', alpha=0.8, zorder=2,
+               label=f'Other plotted candidates (N={len(pts) - len(front)})')
     fx = [r['cost_task'] for r in front]
     fy = [r['softminz'] for r in front]
     ax.plot(fx, fy, '--', color='#7a8894', lw=1.4, zorder=3, alpha=0.9)
@@ -919,18 +980,20 @@ def make_chart(ranked, front, out_path):
                    marker=marks[i % len(marks)],
                    color=cmap(0.06 + 0.88 * i / max(len(front) - 1, 1)),
                    edgecolors='white', linewidths=1.0, zorder=5,
-                   label=f'{i + 1}. {r["name"][:40]}  (${r["cost_task"]:.3f})')
+                   label=f'{i + 1}. {r["name"][:58]}  (${r["cost_task"]:.3f})')
     ax.set_xscale('log')
-    ax.set_xlabel('Agentic cost per task (USD, log scale)')
-    ax.set_ylabel(r'SoftMinZ = $-\ln\left[\frac{1}{n}\sum_{b} e^{-z_b}\right]$'
-                  ' (soft-min of battery z-scores)')
-    ax.set_title('SoftMinZ vs cost per agentic task', fontweight='bold',
-                 loc='left', fontsize=12)
+    ax.set_xlabel('AA Coding Agent cost per task (USD, log scale)')
+    ax.set_ylabel(r'SoftMinZ = $-\ln\left[\frac{1}{K}\sum_{b=1}^{K} e^{-z_b}\right]$'
+                  ' (soft-min of cohort z-scores)')
+    title = 'SoftMinZ vs AA Coding Agent cost per task'
+    if title_suffix:
+        title += f' — {title_suffix}'
+    ax.set_title(title, fontweight='bold', loc='left', fontsize=11.5)
     ax.xaxis.set_major_formatter(FuncFormatter(
         lambda v, _: f'${v:g}' if v >= 1 else f'${v:.3f}'.rstrip('0')))
     ax.grid(alpha=0.22)
-    ax.legend(loc='center left', bbox_to_anchor=(1.005, 0.5), fontsize=8.2,
-              title='Pareto frontier — cheapest first', title_fontsize=8.8,
+    ax.legend(loc='center left', bbox_to_anchor=(1.005, 0.5), fontsize=8.0,
+              title='Pareto frontier — cheapest first', title_fontsize=8.6,
               frameon=True, framealpha=0.95, borderpad=0.7, labelspacing=0.62)
     fig.tight_layout()
     fig.savefig(out_path, dpi=140, bbox_inches='tight')
@@ -972,62 +1035,24 @@ tbody tr:hover { background:#eaf1f6; }
          text-decoration:none; line-height:28px; }
 .seg a + a { border-left:1px solid var(--line); }
 .seg a.on, .seg a:active { background:var(--accent); color:#fff; font-weight:600; }
-/* No-JS ranking toggle: :target swaps which table + button is active.
-   Order inside #ranking: anchor spans, then .sortctl, then both tables. */
+/* No-JS ranking sort toggle in the default view (split-off): :target swaps which table is visible. */
 #rank-smz-anchor, #rank-cost-anchor { position:relative; top:-90px; visibility:hidden; }
-#rank-cost-table { display:none; }
-#rank-cost-anchor:target ~ #rank-cost-table { display:block; }
-#rank-cost-anchor:target ~ #rank-smz-table { display:none; }
+#split-off-cost-table { display:none; }
+#rank-cost-anchor:target ~ #split-off-cost-table { display:block; }
+#rank-cost-anchor:target ~ #split-off-smz-table { display:none; }
 #rank-cost-anchor:target ~ .sortctl .seg a[href="#rank-cost-anchor"] { background:var(--accent); color:#fff; font-weight:600; }
 #rank-cost-anchor:target ~ .sortctl .seg a[href="#rank-smz-anchor"] { background:#fff; color:var(--ink); font-weight:500; }
 #ranknote { color:var(--mut); font-size:13px; }
 #rank-cost-anchor:target ~ .sortctl #ranknote { display:none; }
 #rank-cost-anchor:target ~ .sortctl #ranknote-cost { display:inline; }
 #ranknote-cost { display:none; color:var(--mut); font-size:13px; }
-/* No-JS benchmark-set toggle: :target swaps the all-benchmarks view (default)
-   with the science-subset view. Order inside #ranking: set anchors, set
-   .sortctl, then #view-all and #view-sci. */
-#set-all-anchor, #set-sci-anchor { position:relative; top:-90px; visibility:hidden; }
-#view-sci { display:none; }
-#set-sci-anchor:target ~ #view-sci { display:block; }
-#set-sci-anchor:target ~ #view-all { display:none; }
-#set-sci-anchor:target ~ .sortctl .seg a[href="#set-sci-anchor"] { background:var(--accent); color:#fff; font-weight:600; }
-#set-sci-anchor:target ~ .sortctl .seg a[href="#set-all-anchor"] { background:#fff; color:var(--ink); font-weight:500; }
-#setnote-all { color:var(--mut); font-size:13px; }
-#setnote-sci { display:none; color:var(--mut); font-size:13px; }
-#set-sci-anchor:target ~ .sortctl #setnote-all { display:none; }
-#set-sci-anchor:target ~ .sortctl #setnote-sci { display:inline; }
-/* Sort toggle inside the all-benchmarks view. Order inside #view-all:
-   anchor spans, then .sortctl, then both tables. */
-#all9-smz-anchor, #all9-cost-anchor { position:relative; top:-90px; visibility:hidden; }
-#all9-cost-table { display:none; }
-#all9-cost-anchor:target ~ #all9-cost-table { display:block; }
-#all9-cost-anchor:target ~ #all9-smz-table { display:none; }
-#all9-cost-anchor:target ~ .sortctl .seg a[href="#all9-cost-anchor"] { background:var(--accent); color:#fff; font-weight:600; }
-#all9-cost-anchor:target ~ .sortctl .seg a[href="#all9-smz-anchor"] { background:#fff; color:var(--ink); font-weight:500; }
-#all9-note { color:var(--mut); font-size:13px; }
-#all9-cost-anchor:target ~ .sortctl #all9-note { display:none; }
-#all9-cost-anchor:target ~ .sortctl #all9-note-cost { display:inline; }
-#all9-note-cost { display:none; color:var(--mut); font-size:13px; }
 .note { color:var(--mut); font-size:13.5px; }
 footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--line);
          color:var(--mut); font-size:13.5px; }
 code { background:#eef2f6; border-radius:4px; padding:1px 5px; font-size:.92em; }
-"""
-
-
-def esc(s):
-    return htmllib.escape(str(s), quote=True)
-
-
-def fmt_cost(v):
-    return '—' if v is None else f'${v:.4f}'
-
-
-CSS += """
-#head-to-head, #head-to-head-all { scroll-margin-top:20px; }
-#h2h-controls, #h2h-all-controls { border:0; padding:0; margin:0 0 12px; min-width:0; }
-#h2h-controls legend, #h2h-all-controls legend { font-weight:600; margin-bottom:8px; }
+section[data-h2h] { scroll-margin-top:20px; }
+section[data-h2h] fieldset { border:0; padding:0; margin:0 0 12px; min-width:0; }
+section[data-h2h] fieldset legend { font-weight:600; margin-bottom:8px; }
 .h2h-controls { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:12px; align-items:end; }
 .h2h-controls label { display:block; min-width:0; font-size:14px; font-weight:600; }
 .h2h-controls select { display:block; width:100%; max-width:100%; min-width:0; margin-top:5px; padding:10px 8px; min-height:44px; font:inherit; background:white; color:var(--ink); border:1px solid var(--line); border-radius:6px; }
@@ -1044,28 +1069,38 @@ CSS += """
 """
 
 
-def comparison_data(ranked, battery=BATTERY):
-    """Export full-precision ranking-cohort z-scores, never pair-normalize."""
+def esc(s):
+    return htmllib.escape(str(s), quote=True)
+
+
+def fmt_cost(v):
+    return '—' if v is None else f'${v:.4f}'
+
+
+def comparison_data(ranked, battery=BATTERY, signs=None):
+    """Export full-precision single-cohort z-scores, never pair-normalize."""
     models = []
     for row in ranked:
         zs = [float(row['zscores'][b]) for b in battery]
-        models.append({'slug': str(row['slug']), 'name': str(row['name']), 'z': zs,
-                       'mean_z': statistics.mean(zs), 'worst_z': min(zs),
-                       'softminz': row['softminz'], 'cost_task': row.get('cost_task')})
-    slugs = {m['slug'] for m in models}
-    # Preferred pair is named by AA per-variant slug; models are keyed by AA id,
-    # so resolve through each row's AA-published variant slug.
-    by_variant = {row.get('variant_slug'): str(row['slug']) for row in ranked if row.get('variant_slug')}
-    def preferred(variant):
-        key = by_variant.get(variant, variant)
-        return key if key in slugs else None
-    default_a = preferred('gpt-6-2-astra-high') or (models[0]['slug'] if models else None)
-    pref_b = preferred('claude-opus-5-5')
-    default_b = pref_b if pref_b and pref_b != default_a else next(
-        (m['slug'] for m in models if m['slug'] != default_a), default_a)
-    return {'cohort_size': len(models), 'generated': TODAY,
-            'components': [{'key': b, 'label': BENCH_LABEL[b]} for b in battery],
-            'models': models, 'default_a': default_a, 'default_b': default_b}
+        models.append({
+            'slug': str(row['slug']),
+            'name': str(row['name']),
+            'z': zs,
+            'mean_z': statistics.mean(zs),
+            'worst_z': min(zs),
+            'softminz': row['softminz'],
+            'cost_task': row.get('cost_task'),
+        })
+    default_a = models[0]['slug'] if models else None
+    default_b = models[1]['slug'] if len(models) > 1 else default_a
+    return {
+        'cohort_size': len(models),
+        'generated': TODAY,
+        'components': [{'key': b, 'label': component_label(b, signs)} for b in battery],
+        'models': models,
+        'default_a': default_a,
+        'default_b': default_b,
+    }
 
 
 def _comparison_number(value, signed=False, places=3):
@@ -1074,20 +1109,22 @@ def _comparison_number(value, signed=False, places=3):
     return ('+' if signed and value > 0 else '') + text
 
 
-def render_head_to_head(ranked, prefix='h2h', battery=BATTERY,
-                          set_label='science', section_id='head-to-head',
-                          with_script=True):
-    data = comparison_data(ranked, battery)
+def render_head_to_head(ranked, prefix='h2h-split-off', battery=BATTERY,
+                        signs=None, set_label='separate Omniscience · Safety off',
+                        section_id='head-to-head-split-off', with_script=False):
+    data = comparison_data(ranked, battery, signs=signs)
     p = prefix
     if not data['models']:
         return ''
     by_slug = {m['slug']: m for m in data['models']}
     a, b = by_slug[data['default_a']], by_slug[data['default_b']]
     ordered = sorted(data['models'], key=lambda m: (m['name'].casefold(), m['slug']))
+
     def options(selected):
         return ''.join(f'<option value="{esc(m["slug"])}"'
                        + (' selected' if m['slug'] == selected else '')
                        + f'>{esc(m["name"])}</option>' for m in ordered)
+
     rows = []
     for component, az, bz in zip(data['components'], a['z'], b['z']):
         delta = az - bz
@@ -1095,33 +1132,35 @@ def render_head_to_head(ranked, prefix='h2h', battery=BATTERY,
         winner = 'tie at displayed precision' if cls == 'h2h-tie' else \
             'favors ' + (a['name'] if delta > 0 else b['name'])
         display = _comparison_number(delta, signed=True)
-        rows.append(f'<tr data-component="{esc(component["key"])}"><th scope="row">{esc(component["label"])}</th>'
-                    f'<td class="num">{_comparison_number(az)}</td><td class="num">{_comparison_number(bz)}</td>'
-                    f'<td class="num {cls}" aria-label="{esc(display + ", " + winner)}">{display}</td></tr>')
+        rows.append(
+            f'<tr data-component="{esc(component["key"])}"><th scope="row">{esc(component["label"])}</th>'
+            f'<td class="num">{_comparison_number(az)}</td><td class="num">{_comparison_number(bz)}</td>'
+            f'<td class="num {cls}" aria-label="{esc(display + ", " + winner)}">{display}</td></tr>')
+
     summary = []
-    for key, label, places in [('mean_z', 'Mean z', 3), ('worst_z', 'Worst z', 3), ('softminz', 'SoftMinZ', 2), ('cost_task', 'Cost per task', 4)]:
-        tag = {'mean_z':'mean', 'worst_z':'worst', 'softminz':'score', 'cost_task':'cost'}[key]
+    for key, label, places in [('mean_z', 'Mean z', 3), ('worst_z', 'Worst z', 3),
+                               ('softminz', 'SoftMinZ', 2), ('cost_task', 'Cost per task', 4)]:
+        tag = {'mean_z': 'mean', 'worst_z': 'worst', 'softminz': 'score', 'cost_task': 'cost'}[key]
         cells = []
-        for side, model in [('a',a),('b',b)]:
+        for side, model in [('a', a), ('b', b)]:
             value = fmt_cost(model[key]) if key == 'cost_task' else _comparison_number(model[key], places=places)
             cells.append(f'<td class="num" id="{p}-{tag}-{side}">{value}</td>')
         summary.append(f'<tr><th scope="row">{label}</th>' + ''.join(cells) + '</tr>')
-    # Escape raw-text script delimiters, then use only textContent in the client.
+
     payload = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
     payload = payload.replace('<', r'\u003c').replace('>', r'\u003e').replace('&', r'\u0026')
-    script = (HERE / 'head_to_head.js').read_text()
     section = f'''<section id="{section_id}" data-h2h="{p}" aria-labelledby="{p}-title">
 <h2 id="{p}-title">Head-to-head comparison</h2>
-<p class="note">Choose any two scored models, including models without cost data.
-All z-scores use the {len(battery)} {set_label} components over the same {data['cohort_size']}-model complete cohort as the {set_label} ranking;
+<p class="note">Choose any two scored model–harness–reasoning candidates, including unpriced candidates.
+All z-scores use the {len(battery)} components ({esc(set_label)}) over this view's exact same {data['cohort_size']}-candidate complete cohort;
 selecting a pair does not recalculate the normalization.</p>
-<fieldset id="{p}-controls" disabled><legend>Choose models</legend>
+<fieldset id="{p}-controls" disabled><legend>Choose candidates</legend>
 <div class="h2h-controls">
-<label for="{p}-model-a">Model A<select id="{p}-model-a" name="model-a">{options(a['slug'])}</select></label>
-<label for="{p}-model-b">Model B<select id="{p}-model-b" name="model-b">{options(b['slug'])}</select></label>
-<button type="button" id="{p}-swap">Swap models</button>
+<label for="{p}-model-a">Candidate A<select id="{p}-model-a" name="model-a">{options(a['slug'])}</select></label>
+<label for="{p}-model-b">Candidate B<select id="{p}-model-b" name="model-b">{options(b['slug'])}</select></label>
+<button type="button" id="{p}-swap">Swap candidates</button>
 </div></fieldset>
-<p><strong>Δz = Model A − Model B.</strong> Positive favors A; negative favors B.
+<p><strong>Δz = Candidate A − Candidate B.</strong> Positive favors A; negative favors B.
 Differences use unrounded z-scores, displayed to three decimals. These are standard-deviation units, not significance tests.</p>
 <p id="{p}-status" class="note" role="status" aria-live="polite" aria-atomic="true">Comparing {esc(a['name'])} against {esc(b['name'])}.</p>
 <div class="h2h-wrap" role="region" aria-label="Head-to-head component table" tabindex="0">
@@ -1133,50 +1172,21 @@ Differences use unrounded z-scores, displayed to three decimals. These are stand
 <table><caption>Overall comparison</caption><thead><tr><th scope="col">Metric</th>
 <th scope="col" class="num" id="{p}-summary-a">{esc(a['name'])}</th>
 <th scope="col" class="num" id="{p}-summary-b">{esc(b['name'])}</th></tr></thead><tbody>{''.join(summary)}</tbody></table></div>
-<noscript><p class="note">Interactive model selection requires JavaScript. The default comparison above remains readable without it; the ranking controls still work.</p></noscript>
+<noscript><p class="note">Interactive candidate selection requires JavaScript. The default comparison above remains readable without it.</p></noscript>
 <script type="application/json" id="{p}-data">{payload}</script>
 </section>'''
     if with_script:
+        script = (HERE / 'head_to_head.js').read_text()
         section += f'\n<script>{script}</script>'
     return section
 
 
-def build_html(ranked_sci, front_sci, zstats_sci, ranked_all, front_all,
-               zstats_all, report, models, img_b64_sci, img_b64_all,
-               ii_weights, ii_source, variants=None):
-    variants = variants or {}
-    frontier_sci = {r['slug'] for r in front_sci}
-    frontier_all = {r['slug'] for r in front_all}
-    n_scored = len(ranked_all)
-    n_measured = len(models)
-    n_cost = sum(1 for r in ranked_all if r.get('cost_task') is not None)
-
-    battery_items_sci = ''.join(
-        f'<li><a href="{BENCH_URL[b]}">{esc(BENCH_LABEL[b])}</a></li>' for b in BATTERY)
-    battery_items_all = ''.join(
-        f'<li><a href="{BENCH_URL[b]}">{esc(BENCH_LABEL[b])}</a></li>' for b in BATTERY_ALL)
-    cost_rows = ''.join(
-        f'<tr><td>{esc(COST_LABEL[b])}</td><td class="num">{ii_weights[b]["weight"]:.0%}</td>'
-        f'<td class="num">{ii_weights[b]["tasks"]:,}</td></tr>' for b in sorted(II_COST_SLUGS))
-    all_weight_rows = ''.join(
-        f'<tr><td>{esc(COST_LABEL[b])}</td><td class="num">{info["weight"]:.0%}</td>'
-        f'<td class="num">{info["tasks"]:,}</td></tr>' for b, info in ii_weights.items())
-    cost_total_tasks = sum(ii_weights[b]['tasks'] for b in II_COST_SLUGS)
-    stats_rows_sci = ''.join(
-        f'<tr><td>{esc(BENCH_LABEL[b])}</td><td class="num">{zstats_sci[b][0]:.6f}</td>'
-        f'<td class="num">{zstats_sci[b][1]:.6f}</td></tr>' for b in BATTERY)
-    stats_rows_all = ''.join(
-        f'<tr><td>{esc(BENCH_LABEL[b])}</td><td class="num">{zstats_all[b][0]:.6f}</td>'
-        f'<td class="num">{zstats_all[b][1]:.6f}</td></tr>' for b in BATTERY_ALL)
-
-    rows_smz_sci = sorted(ranked_sci, key=lambda r: (-r['softminz'], *_tie(r)))
-    rows_cost_sci = sorted(ranked_sci, key=lambda r: (r.get('cost_task') is None,
-                                                     r.get('cost_task') or 0,
-                                                     -r['softminz'], *_tie(r)))
-    rows_smz_all = sorted(ranked_all, key=lambda r: (-r['softminz'], *_tie(r)))
-    rows_cost_all = sorted(ranked_all, key=lambda r: (r.get('cost_task') is None,
-                                                     r.get('cost_task') or 0,
-                                                     -r['softminz'], *_tie(r)))
+def build_html(view_results, report, candidates, ca_meta, ca_source):
+    default_ranked, default_front, default_stats, _ = view_results['split-off']
+    n_default = len(default_ranked)
+    n_measured = len(candidates)
+    n_default_priced = sum(1 for r in default_ranked if r.get('cost_task') is not None)
+    n_safety = len(view_results['split-pos'][0])
 
     def table_rows(rows, frontier_slugs):
         out = []
@@ -1186,49 +1196,108 @@ def build_html(ranked_sci, front_sci, zstats_sci, ranked_all, front_all,
                 f'<tr{cls}><td>{esc(r["name"])}</td>'
                 f'<td class="num">{r["softminz"]:.2f}</td>'
                 f'<td class="num">{fmt_cost(r.get("cost_task"))}</td></tr>')
-        return chr(10).join(out)
+        return '\n'.join(out)
 
-    tbl_head = ('<thead><tr><th>Model / variant</th><th class="num">SoftMinZ</th>'
+    tbl_head = ('<thead><tr><th>Harness &amp; model (reasoning)</th><th class="num">SoftMinZ</th>'
                 '<th class="num">Cost per task</th></tr></thead>')
 
-    h2h_all = render_head_to_head(ranked_all, prefix='h2h-all', battery=BATTERY_ALL,
-                                  set_label='all-benchmarks',
-                                  section_id='head-to-head-all', with_script=False)
-    h2h_sci = render_head_to_head(ranked_sci, with_script=False)
-    combined_views = []
-    for key, battery in [('all-combined', BATTERY_ALL_COMBINED), ('sci-combined', BATTERY_COMBINED)]:
-        if key not in variants:
-            continue
-        ranked, front, stats, image = variants[key]
+    view_blocks = []
+    for v in VIEWS:
+        key = v['key']
+        battery = v['battery']
+        signs = v['signs']
+        ranked, front, stats, image = view_results[key]
         front_slugs = {r['slug'] for r in front}
-        ordered_cost = sorted(ranked, key=lambda r: (r.get('cost_task') is None,
-                              r.get('cost_task') or 0, -r['softminz'], *_tie(r)))
-        h2h = render_head_to_head(ranked, prefix='h2h-' + key, battery=battery,
-                                 set_label=key.replace('-', ' '),
-                                 section_id='head-to-head-' + key, with_script=False)
-        stat_rows = ''.join(f'<tr><td>{esc(BENCH_LABEL[b])}</td><td class="num">{stats[b][0]:.6f}</td><td class="num">{stats[b][1]:.6f}</td></tr>' for b in battery)
-        combined_views.append(f'''<div id="view-{key}" class="combined-view" style="display:none">
-<img class="plot" alt="{len(battery)}-component {key} SoftMinZ vs cost, Pareto frontier" src="data:image/png;base64,{image}">
-<p class="note">{len(ranked)} complete models; {len(battery)} components. Bold rows are Pareto frontier members; unpriced models sort last.</p>
-<div class="sortctl"><label>Rank by</label><span class="seg"><a href="#" data-sort="smz">Highest SoftMinZ</a><a href="#" data-sort="cost">Lowest cost per task</a></span></div>
-<div class="tblwrap" id="{key}-smz-table"><table>{tbl_head}<tbody>{table_rows(ranked, front_slugs)}</tbody></table></div>
-<div class="tblwrap" id="{key}-cost-table" style="display:none"><table>{tbl_head}<tbody>{table_rows(ordered_cost, front_slugs)}</tbody></table></div>
+        n_scored = len(ranked)
+        n_priced = sum(1 for r in ranked if r.get('cost_task') is not None)
+        n_unpriced = n_scored - n_priced
+        n_front = len(front)
+        n_other = n_priced - n_front
+        ordered_smz = sorted(ranked, key=lambda r: (-r['softminz'], *_tie(r)))
+        ordered_cost = sorted(ranked, key=lambda r: (
+            r.get('cost_task') is None, r.get('cost_task') or 0, -r['softminz'], *_tie(r)))
+
+        h2h = render_head_to_head(
+            ordered_smz,
+            prefix='h2h-' + key,
+            battery=battery,
+            signs=signs,
+            set_label=v['label'],
+            section_id='head-to-head-' + key,
+            with_script=False,
+        )
+
+        stat_rows = []
+        for b in battery:
+            sign_txt = '−z (inverted)' if signs.get(b, 1) < 0 else '+z'
+            stat_rows.append(
+                f'<tr><td>{esc(component_label(b, signs))}</td>'
+                f'<td>{sign_txt}</td>'
+                f'<td class="num">{stats[b][0]:.6f}</td>'
+                f'<td class="num">{stats[b][1]:.6f}</td></tr>')
+        stat_html = ''.join(stat_rows)
+
+        unpriced_note = (
+            f' ({n_priced} plotted priced + {n_unpriced} unpriced shown as — and omitted from the log-cost chart)'
+            if n_unpriced else f' (all {n_priced} priced and plotted)'
+        )
+        is_default = key == 'split-off'
+        div_style = '' if is_default else ' style="display:none"'
+        if is_default:
+            sort_block = (
+                '<span id="rank-smz-anchor"></span><span id="rank-cost-anchor"></span>\n'
+                '<div class="sortctl">\n'
+                '  <label>Rank by</label>\n'
+                '  <span class="seg">\n'
+                '    <a class="on" href="#rank-smz-anchor" data-sort="smz" aria-pressed="true">Highest SoftMinZ</a>'
+                '<a href="#rank-cost-anchor" data-sort="cost" aria-pressed="false">Lowest cost per task</a>\n'
+                '  </span>\n'
+                '  <span id="ranknote">Best candidate first (highest SoftMinZ).</span>\n'
+                '  <span id="ranknote-cost">Cheapest candidate first (lowest AA Coding Agent cost per task).</span>\n'
+                '</div>'
+            )
+            cost_style = ''
+        else:
+            sort_block = (
+                '<div class="sortctl"><label>Rank by</label><span class="seg">'
+                '<a href="#" data-sort="smz" class="on" aria-pressed="true">Highest SoftMinZ</a>'
+                '<a href="#" data-sort="cost" aria-pressed="false">Lowest cost per task</a>'
+                '</span></div>'
+            )
+            cost_style = ' style="display:none"'
+
+        view_blocks.append(f'''<div id="view-{key}" class="mode-view"{div_style}>
+<img class="plot" alt="{len(battery)}-component SoftMinZ ({esc(v['label'])}) vs AA Coding Agent cost per task, Pareto frontier" src="data:image/png;base64,{image}">
+<p class="note"><strong>N = {n_scored}</strong> complete candidates{unpriced_note}; <strong>K = {len(battery)}</strong> components ({esc(v['label'])}). Plotted points: {n_front} Pareto frontier (bold rows) + {n_other} other plotted candidates. Missing or non-positive cost prevents placement on a log-cost axis and sorts last in cost view.</p>
+{sort_block}
+<div class="tblwrap" id="{key}-smz-table"><table>{tbl_head}<tbody>
+{table_rows(ordered_smz, front_slugs)}
+</tbody></table></div>
+<div class="tblwrap" id="{key}-cost-table"{cost_style}><table>{tbl_head}<tbody>
+{table_rows(ordered_cost, front_slugs)}
+</tbody></table></div>
 {h2h}
-<h3>Cohort statistics: {key.replace('-', ' ')}</h3><table><thead><tr><th>Score component</th><th>Cohort mean</th><th>Sample SD</th></tr></thead><tbody>{stat_rows}</tbody></table>
+<h3>Cohort statistics — {esc(v['label'])} (N = {n_scored}, K = {len(battery)})</h3>
+<table><thead><tr><th>Score component</th><th>Direction</th><th class="num">Cohort mean (μ)</th><th class="num">Sample SD (s, N−1)</th></tr></thead><tbody>{stat_html}</tbody></table>
 </div>''')
-    combined_html = '\n'.join(combined_views)
+
+    all_views_html = '\n'.join(view_blocks)
     scripts = (HERE / 'head_to_head.js').read_text()
-    controls_script = (HERE / 'view_controls.js').read_text() if variants else ''
+    controls_script = (HERE / 'view_controls.js').read_text()
+
+    fc_tasks = ca_meta['tasks']['frontiercode-2-0']
+    tb_tasks = ca_meta['tasks']['terminalbench-4-1']
+    ca_ver = ca_meta['version']
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM Index for Scientific Computing</title>
-<meta name="description" content="SoftMinZ — a soft-minimum index over the full AA v5 battery (ten components from nine benchmarks) with a science-subset view, ranked against raw cost per agentic task. Only models evaluated on every battery benchmark are scored. Updated daily from Artificial Analysis data.">
-<meta property="og:title" content="LLM Index for Scientific Computing (SoftMinZ)">
-<meta property="og:description" content="Frontier LLMs ranked by a soft-minimum performance index over all AA benchmarks, with a science-subset view, vs raw cost per agentic task. Updated daily.">
+<title>SoftMinZ — Coding Agent &amp; Reasoning Index</title>
+<meta name="description" content="SoftMinZ ranks model–harness–reasoning combinations from Artificial Analysis Coding Agents (FrontierCode-AA 2.0, Terminal-Bench 4.1) and Intelligence Index evaluations (AA-Omniscience v1.1, CritPt v2 Hard), with optional AA Safety Index (+z/−z) and Omniscience mode toggles, against AA Coding Agent cost per task.">
+<meta property="og:title" content="SoftMinZ — Coding Agent &amp; Reasoning Index">
+<meta property="og:description" content="Model–harness–reasoning combinations ranked by SoftMinZ across FrontierCode-AA 2.0, Terminal-Bench 4.1, CritPt v2 Hard, and AA-Omniscience v1.1 (with optional AA Safety Index toggle) vs AA Coding Agent cost per task.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://softminz.org/">
 <meta property="og:image" content="https://softminz.org/softminz_pareto.png">
@@ -1237,235 +1306,63 @@ def build_html(ranked_sci, front_sci, zstats_sci, ranked_all, front_all,
 </head>
 <body>
 <div class="wrap">
-<h1>LLM Index for Scientific Computing</h1>
-<p class="sub">Generated {TODAY} · {n_scored} models scored in the default view from {n_measured} measured by
-<a href="https://artificialanalysis.ai">Artificial Analysis</a> · raw cost data only</p>
+<h1>SoftMinZ — Coding Agent &amp; Reasoning Index</h1>
+<p class="sub">Generated {TODAY} · {n_default} model–harness–reasoning candidates scored in the default view from {n_measured} evaluated in the
+<a href="{CODING_AGENTS_URL}">Artificial Analysis Coding Agent Index v{esc(ca_ver)}</a> · AA Coding Agent cost per task</p>
 
 <h2>Full ranking</h2>
-<p class="note">Two benchmark sets and two Omniscience modes. The default uses
-all nine benchmarks with separate accuracy and non-hallucination components (ten total).
-The science subset has seven; combined Net Score replaces the two rates with one,
-giving nine and six components respectively. Each view uses its own complete cohort.
-JavaScript lets the benchmark, Omniscience and sort controls work independently. Bold rows
-are that view's Pareto frontier members. In cost view, models with no published
-cost data sort last.</p>
+<p class="note">Ranks <strong>model–harness–reasoning combinations</strong> on four core benchmarks —
+<strong>FrontierCode-AA 2.0</strong> and <strong>Terminal-Bench 4.1</strong> from the Coding Agent Index, paired with the underlying model's
+<strong>CritPt v2 (Hard Subset)</strong> and <strong>AA-Omniscience v1.1</strong> scores from AA's Intelligence Index evaluations — plus an optional
+<strong>AA Safety Index</strong> toggle (not counted, counted <code>+z</code>, or inverted <code>−z</code>).
+Every view computes all component z-scores strictly over its own single surviving complete set of candidates.
+Bold rows are that view's Pareto frontier members.</p>
 <div id="ranking">
-<span id="set-all-anchor"></span><span id="set-sci-anchor"></span>
-<div class="sortctl">
-  <label>Benchmark set</label>
-  <span class="seg">
-    <a class="on" href="#set-all-anchor">All nine benchmarks</a><a href="#set-sci-anchor">Science subset</a>
-  </span>
-  <span id="setnote-all">Ten-component SoftMinZ over the full v5 suite.</span>
-  <span id="setnote-sci">Seven-component SoftMinZ over the science battery.</span>
-</div>
 <div class="sortctl" id="mode-controls" hidden>
   <label>Omniscience metric</label><span class="seg">
   <a href="#" data-mode="split" class="on" aria-pressed="true">Separate rates</a><a href="#" data-mode="combined" aria-pressed="false">Combined Net Score</a></span>
 </div>
-<noscript><p class="note">Without JavaScript, only split Omniscience is available. Benchmark and sort links use a single URL hash, so changing one may reset the other; interactive comparison also requires JavaScript.</p></noscript>
-<div id="view-all">
-<img class="plot" alt="Ten-component SoftMinZ vs cost per agentic task scatter with Pareto frontier"
-     src="data:image/png;base64,{img_b64_all}">
-<p class="note">Each point is a model: vertical position is the ten-component SoftMinZ
-performance index, horizontal position the raw cost of one agentic task (log scale).
-The dashed line is the Pareto frontier — models for which no cheaper model is at
-least as good. Frontier members are colour- and shape-coded; everything else is grey.</p>
-<span id="all9-smz-anchor"></span><span id="all9-cost-anchor"></span>
-<div class="sortctl">
-  <label>Rank by</label>
-  <span class="seg">
-    <a class="on" href="#all9-smz-anchor">Highest SoftMinZ</a><a href="#all9-cost-anchor">Lowest cost per task</a>
-  </span>
-  <span id="all9-note">Best model first (highest ten-component SoftMinZ).</span>
-  <span id="all9-note-cost">Cheapest model first (lowest cost per task).</span>
+<div class="sortctl" id="safety-controls" hidden>
+  <label>AA Safety Index</label><span class="seg">
+  <a href="#" data-safety="off" class="on" aria-pressed="true">Not counted</a><a href="#" data-safety="pos" aria-pressed="false">Counted (+z)</a><a href="#" data-safety="neg" aria-pressed="false">Inverted (−z)</a></span>
 </div>
-<div class="tblwrap" id="all9-smz-table">
-<table>
-{tbl_head}
-<tbody>
-{table_rows(rows_smz_all, frontier_all)}
-</tbody>
-</table>
-</div>
-<div class="tblwrap" id="all9-cost-table">
-<table>
-{tbl_head}
-<tbody>
-{table_rows(rows_cost_all, frontier_all)}
-</tbody>
-</table>
-</div>
-{h2h_all}
-</div>
-<div id="view-sci">
-<img class="plot" alt="Seven-component science SoftMinZ vs cost per agentic task scatter with Pareto frontier"
-     src="data:image/png;base64,{img_b64_sci}">
-<p class="note">Each point is a model: vertical position is the seven-component science
-SoftMinZ performance index, horizontal position the raw cost of one agentic task (log
-scale). The dashed line is the Pareto frontier — models for which no cheaper model is
-at least as good. Frontier members are colour- and shape-coded; everything else is grey.</p>
-<span id="rank-smz-anchor"></span><span id="rank-cost-anchor"></span>
-<div class="sortctl">
-  <label>Rank by</label>
-  <span class="seg">
-    <a class="on" href="#rank-smz-anchor">Highest SoftMinZ</a><a href="#rank-cost-anchor">Lowest cost per task</a>
-  </span>
-  <span id="ranknote">Best model first (highest seven-component SoftMinZ).</span>
-  <span id="ranknote-cost">Cheapest model first (lowest cost per task).</span>
-</div>
-<div class="tblwrap" id="rank-smz-table">
-<table>
-{tbl_head}
-<tbody>
-{table_rows(rows_smz_sci, frontier_sci)}
-</tbody>
-</table>
-</div>
-<div class="tblwrap" id="rank-cost-table">
-<table>
-{tbl_head}
-<tbody>
-{table_rows(rows_cost_sci, frontier_sci)}
-</tbody>
-</table>
-</div>
-{h2h_sci}
-</div>
-{combined_html}
-<script>{scripts}\n{controls_script}</script>
+<noscript><p class="note">Without JavaScript, only the default 5-component view (separate Omniscience rates, AA Safety Index not counted) and its SoftMinZ/cost sort toggle are available; switching Omniscience/Safety modes or changing head-to-head selections requires JavaScript.</p></noscript>
+{all_views_html}
+<script>{scripts}
+{controls_script}</script>
 </div>
 
 <h2>What SoftMinZ measures</h2>
-<p>SoftMinZ standardizes each component across one complete cohort and takes a
-nonlinear soft-minimum in the
-<a href="{II_METHOD_URL}">Artificial Analysis Intelligence Index v5.0.2</a>.
-Two benchmark sets are each available in two Omniscience modes. The default
-<strong>all-benchmarks, separate-rates</strong> view has ten components from nine benchmarks;
-the <strong>science subset, separate-rates</strong> view has seven components from six.
-Combined Net Score replaces the two rates with one component in either set.</p>
+<p>SoftMinZ evaluates <strong>model–harness–reasoning-level combinations</strong> rather than standalone models.
+Each candidate originates from the primary leaderboard table of the
+<a href="{CODING_AGENTS_URL}">Artificial Analysis Coding Agent Index v{esc(ca_ver)}</a>:</p>
+<ul>
+  <li><a href="{CODING_AGENTS_URL}">FrontierCode-AA 2.0</a> ({fc_tasks} tasks) — harness-specific coding agent score.</li>
+  <li><a href="{CODING_AGENTS_URL}">Terminal-Bench 4.1</a> ({tb_tasks} tasks) — harness-specific coding agent score.</li>
+  <li><a href="{BENCH_URL['critpt_v2_hard']}">CritPt v2 (Hard Subset)</a> — joined by exact model and reasoning level from AA's Intelligence Index evaluation.</li>
+  <li><a href="{BENCH_URL['omniscience_v11_accuracy']}">AA-Omniscience v1.1</a> — joined by exact model and reasoning level. Defaults to two separate components (<strong>accuracy</strong> and <strong>non-hallucination rate</strong> = 1 − hallucination rate, giving K = 5 core components); toggleable to AA's published <strong>Net Score</strong> (−100 to 100, giving K = 4 core components).</li>
+  <li><a href="{BENCH_URL['safety_index']}">AA Safety Index</a> (optional toggle, 0–100 composite of CyberSecEval-AA, FORTRESS-AA, Iris Safety-AA, OR-Bench-AA, and AA-Safety-Adversarial) — joined by exact model and reasoning level. Can be <strong>not counted</strong> (default, N = {n_default}), <strong>counted (+z)</strong> (higher Safety Index helps, N = {n_safety}), or <strong>inverted (−z)</strong> (the negative of its z-score enters SoftMinZ so lower Safety Index / lower refusal helps, N = {n_safety}).</li>
+</ul>
+<p><strong>Cross-harness modeling choice:</strong> CritPt v2 (Hard Subset), AA-Omniscience v1.1, and AA Safety Index are evaluated by Artificial Analysis on the standalone model–reasoning variant rather than inside each coding agent harness. We take the explicit liberty of pairing each model–harness–reasoning candidate's harness-specific coding benchmarks with its exact model–reasoning evaluation scores. Multi-model routers and mismatched model releases (e.g. different dated checkpoints) are never joined; reasoning levels are never copied across variants.</p>
 
-<h3>Default: all nine benchmarks, separate rates (ten components)</h3>
-<ul>{battery_items_all}</ul>
-<p>AA-Briefcase v1.1 contributes its Elo-style rating; AutomationBench-AA its partial
-score; GDP.pdf its all-pass rate. AA-Omniscience v1.1 contributes two distinct inputs:
-<strong>accuracy</strong> and <strong>non-hallucination rate</strong> (1 minus AA’s
-hallucination rate). Each of the ten components gets its own cohort mean, sample
-standard deviation and z-score.</p>
-<p>A model must have a finite score on <strong>all ten components</strong> to receive
-the all-benchmarks SoftMinZ or contribute to any of its normalization pools. Partial
-profiles are excluded from both the ranking and all z-score pools. Every component uses
-the same complete cohort of {n_scored} models, with its mean and sample standard deviation:</p>
-<div class="math">z<sub>b</sub> = (x<sub>b</sub> − μ<sub>b</sub>) / s<sub>b</sub>
-&nbsp; ; &nbsp; s<sub>b</sub> uses the n − 1 denominator</div>
-<div class="math">Z = Σ<sub>i=1…10</sub> exp(−z<sub>i</sub>)<br>
-SoftMinZ = −ln(Z / 10)</div>
-<table><thead><tr><th>Score component</th><th class="num">Cohort mean</th>
-<th class="num">Sample SD</th></tr></thead><tbody>{stats_rows_all}</tbody></table>
+<h3>Single-cohort normalization &amp; SoftMinZ formula</h3>
+<p>Strict completeness applies to every view: a candidate must have finite scores on <strong>every component K</strong> of the active view to be scored or enter any normalization pool. Partial profiles are excluded, never imputed. Crucially, <strong>all component means (μ<sub>b</sub>) and sample standard deviations (s<sub>b</sub>, using the N − 1 denominator) are computed solely over that view's surviving set of N complete model–harness–reasoning candidates</strong> — never from separate Intelligence Index versus Coding Agent subsets.</p>
+<div class="math">z<sub>b</sub> = (x<sub>b</sub> − μ<sub>b</sub>) / s<sub>b</sub> &nbsp; (sample SD over the same N complete candidates, N − 1 denominator)<br>
+z'<sub>b</sub> = −z<sub>b</sub> for AA Safety Index in inverted (−z) mode, else z<sub>b</sub><br>
+Z = Σ<sub>b=1…K</sub> exp(−z'<sub>b</sub>) &nbsp; ; &nbsp; SoftMinZ = −ln(Z / K)</div>
+<p>Dividing the partition function Z by K takes the mean of the K Boltzmann factors rather than a linear average of z-scores. A component's local sensitivity is exp(−z'<sub>b</sub>) / Z, so weaker components carry greater weight: balanced performance is rewarded, while strength on one benchmark cannot linearly cancel weakness on another. Because toggling AA Safety Index restricts the complete cohort (from N = {n_default} to N = {n_safety} today) and changes K, scores across different toggle states are not directly comparable.</p>
+<p class="note">Candidates are taken from AA's primary Coding Agent Index table (<code>benchmarkRows</code>). AA's separate Harness Comparison side experiment (which runs 13 extra harnesses each on only GPT-6 Luna and GLM-5.3-Flash) is not merged into the primary cohort so those two models do not dominate the z-score distribution. Models still listed in the Coding Agent Index after rotation off AA's active Intelligence Index leaderboard are included whenever AA publishes their exact model–reasoning scores on its public evaluation endpoints.</p>
 
-<h3>Science subset, separate rates (seven components)</h3>
-<ul>{battery_items_sci}</ul>
-<p>Terminal-Bench 4.1 measures general terminal execution; FrontierCode 2.0 tests
-changes to real software repositories; Terminal-Bench-Science 0.1 covers scientific
-terminal workflows. CritPt v2's hard subset and HLE-Diamond test difficult scientific
-reasoning and knowledge. AA-Omniscience v1.1 contributes
-<strong>accuracy</strong> and <strong>non-hallucination rate</strong> as separate components.</p>
-<p>A model must have a finite score on <strong>all seven components</strong> to receive
-the science-subset SoftMinZ. Same strict complete-cohort rule, same sample
-standard deviations:</p>
-<div class="math">Z = Σ<sub>i=1…7</sub> exp(−z<sub>i</sub>)<br>
-SoftMinZ = −ln(Z / 7)</div>
-<table><thead><tr><th>Score component</th><th class="num">Cohort mean</th>
-<th class="num">Sample SD</th></tr></thead><tbody>{stats_rows_sci}</tbody></table>
-
-<h3>Complete cohort, sample z-scores</h3>
-<p>The partition function is divided by the component count to take the <strong>mean of the
-Boltzmann factors</strong>, not a linear average of the z-scores. AA's Intelligence
-Index weights do <strong>not</strong> weight either performance score. A component's
-local influence is exp(−z<sub>i</sub>) / Z, so weaker components matter more; there
-are no fixed linear score weights. The soft-minimum lies
-between a model's worst and mean z-score. Weak dimensions receive more influence:
-balanced excellence is rewarded, while strength on one benchmark cannot linearly
-cancel weakness on another.</p>
-<p><strong>Combined mode scores AA-Omniscience v1.1 — Net Score (combined)</strong>,
-the published −100 to 100 metric, in place of both separate rates. Combined all-benchmarks
-and science views have nine and six components. Each of the four views has an independently
-computed complete cohort and normalization; scores across modes are not directly comparable.
-The former SciCode, AA-LCR, original HLE and original CritPt measurements are not used.
-FrontierCode 1.x, full CritPt v2 and AA-Omniscience v1 cannot substitute for the named
-versions or hard subset. Versions are not treated as interchangeable.</p>
-<p class="note">The battery, evaluation versions and cohort changed with AA v5.0.
-Since AA v5.0.2, Terminal-Bench 4.1 (the same 66 tasks with stricter verifiers) replaces
-Terminal-Bench 4.0 in both performance and cost; 4.0 scores are never substituted.
-These values and rankings are not directly comparable with either the former
-pre-v5 battery or the initial six-component v5 score that used the combined Omniscience Index. Missing data is never filled with older benchmark versions.</p>
-<p class="note">In separate mode, Omniscience accuracy and non-hallucination are used directly as separate rates,
-not reconstructed from the combined Index. In combined mode, the published Net Score is used instead.
-Briefcase Elo and the AutomationBench-AA and GDP.pdf rates enter as published. If the cohort is too small or any required spread is
-zero, generation aborts rather than computing a partial-dimension index.</p>
-
-<h2>Cost per expensive agentic task</h2>
-<p>The cost axis is a <strong>separate workload selection</strong> from the science
-performance battery. We retain the original technique: read AA's published weighted
-per-benchmark cost per task, divide by that benchmark's current Intelligence Index
-weight, and average the unweighted costs using task counts.</p>
-<p>The four selected workloads are AA-Briefcase v1.1, Terminal-Bench 4.1,
-FrontierCode 2.0 and Terminal-Bench-Science 0.1. They are the clear high-cost,
-long-running agentic-workload group in the v5 published data. This is a fixed set for
-every model, not a model-specific choice of whichever measurements look favorable.</p>
-<table><thead><tr><th>Cost workload</th><th class="num">Live II weight</th>
-<th class="num">Task count</th></tr></thead><tbody>{cost_rows}</tbody></table>
-<div class="math">C<sub>b</sub> = weightedCostPerTask<sub>b</sub> / w<sub>b</sub><br>
-C<sub>task</sub> = Σ<sub>b∈cost subset</sub> C<sub>b</sub> T<sub>b</sub>
-/ Σ<sub>b∈cost subset</sub> T<sub>b</sub></div>
-<p>Today's denominator is {cost_total_tasks:,} tasks across those four workloads.
-Task counts and weights are parsed from AA's live methodology table. Repeats are not
-multiplied into the task counts: the input is AA's published per-task cost, not the
-cost of our rerunning its evaluations.</p>
-<p>AA-Omniscience v1.1 and HLE-Diamond have many cheap questions and do not enter the
-cost average. GDP.pdf, AutomationBench-AA and CritPt v2 (Hard Subset) are also excluded
-from this cost subset because their typical published per-task costs are substantially
-lower than the four selected workloads. A benchmark can be included in performance
-without being included in cost, and vice versa. GDPval-AA and AA-LCR are no longer
-members of the v5 Intelligence Index and supply no cost weights here.</p>
-<p>All nine current Intelligence Index cost components, including the excluded cheap
-ones, must be present in a cost split and must sum to AA's published total before the
-four-workload cost is accepted. Costs are never inferred from token prices, a related
-model or another reasoning level. Only {n_cost} of {n_scored} scored models have a
-complete positive published cost today; the remainder show — and are excluded from
-the log-cost chart and Pareto frontier, not treated as free. Source-zero prices are
-also excluded rather than promoted as zero-cost winners. A zero in one published
-component is retained if the complete four-workload average is positive. AA’s reported costs retain
-its published cache-hit and pricing assumptions; they are not cache-free estimates.</p>
-
-<h2>How this differs from AA's Intelligence Index v5.0.2</h2>
-<p>AA's v5.0.2 index covers Knowledge Work, Coding, Science and General, at 25% each.
-Its weights and task counts, parsed for this run, are shown below. AA-Omniscience's
-15% share comprises 10% accuracy and 5% non-hallucination. In separate mode SoftMinZ
-uses the two measured rates as independently standardized components, but does not
-copy AA’s 2:1 performance weighting; in combined mode it uses the published Net Score.
-In either mode every component enters the normalized partition sum once.</p>
-<table><thead><tr><th>AA v5 evaluation</th><th class="num">Live II weight</th>
-<th class="num">Task count</th></tr></thead><tbody>{all_weight_rows}</tbody></table>
-<p>We use AA's weights only to undo its cost weighting. Our performance index uses
-sample z-scores across a strict complete cohort and a nonlinear soft-minimum, rather
-than AA's weighted average of normalized evaluation scores. The default battery covers
-the same nine benchmarks as the Intelligence Index; the science-subset view narrows to
-the six benchmarks most relevant to scientific computing.</p>
+<h2>Cost per task</h2>
+<p>Cost uses AA's published <strong>Coding Agent Index cost per task</strong> (<code>mean.costUsd</code>) directly — no custom cost formula. As documented in AA's <a href="{CODING_AGENTS_METHOD_URL}">Coding Agent benchmarking methodology</a>, this is the average pay-per-token API cost per task across the Coding Agent Index using provider token pricing and live cache-hit measurements (not consumer subscription plans).</p>
+<p>Today {n_default_priced} of {n_default} scored candidates in the default view have a positive published cost. Candidates with missing or non-positive cost are still performance-ranked, display as <strong>—</strong>, sort last in cost view, and are excluded from the log-cost scatter plot and Pareto frontier (never treated as free).</p>
 
 <h2>Reproducibility</h2>
-<p class="note">Scraped scores are cross-checked against overlapping scores on each
-evaluation page, using JSON-LD score rows when available and the evaluation-page model
-payload otherwise. A benchmark whose parsed values disagree is rejected rather than
-published; missing comparison data is reported as unavailable, never as validated, and aborts generation.
-Intelligence Index weights and task counts used in the cost model are parsed live from
-the <a href="{II_METHOD_URL}">AA methodology page</a> on every run (today: {esc(ii_source)});
-if that page is unreachable or its table cannot be parsed, the run aborts rather than
-publish costs computed from stale weights.
+<p class="note">Every upstream source is cross-checked fail-closed before replacing published artifacts: Coding Agent <code>benchmarkRows</code> are verified against each row's published <code>indexScore</code>; Coding Agent Index version and task counts are verified live from the <a href="{CODING_AGENTS_METHOD_URL}">AA Coding Agent methodology page</a> ({esc(ca_source)}); AA's full evaluation JSON endpoints for Omniscience, CritPt v2 Hard, and Safety Index are cross-checked by exact UUID against both the active <a href="{MODELS_PAGE}">model leaderboard</a> and each benchmark's SSR evaluation page (selecting the <code>critpt-v2-hard</code> container explicitly); Omniscience Net Score is algebraically verified against accuracy and non-hallucination rate; and exact model-name-to-UUID uniqueness is enforced across all sources.
 Today's scrape: {esc('; '.join(f'{k}: {v}' for k, v in sorted(report.items())))}.
 One script generates this page — see the <a href="{REPO_URL}">repository</a>.</p>
 
-<footer>SoftMinZ daily watch · data ©
+<footer>SoftMinZ watch · data ©
 <a href="https://artificialanalysis.ai">Artificial Analysis</a> · generated {TODAY} ·
 methodology and code in the <a href="{REPO_URL}">repository</a></footer>
 </div>
@@ -1478,76 +1375,50 @@ def main(max_age_h=12):
     DATA.mkdir(exist_ok=True)
     DOCS.mkdir(exist_ok=True)
 
-    ii_weights, ii_source = load_ii_benchmarks(DATA, max_age_h=max_age_h)
-    print(f'II weights: {ii_source}', file=sys.stderr)
-    for slug in sorted(ii_weights):
-        w = ii_weights[slug]
-        print(f"  {slug:48s} weight={w['weight']:.2f} tasks={w['tasks']}", file=sys.stderr)
+    ca_meta, ca_source = load_coding_agent_methodology(DATA, max_age_h=max_age_h)
+    print(f'Coding Agents methodology: {ca_source}', file=sys.stderr)
+    for slug, tcount in sorted(ca_meta['tasks'].items()):
+        print(f'  {slug:32s} tasks={tcount}', file=sys.stderr)
 
     print('Scraping Artificial Analysis...', file=sys.stderr)
-    models, report = scrape(max_age_h=max_age_h, ii_weights=ii_weights)
-    print(f'{len(models)} models scraped', file=sys.stderr)
-    _watch_analyst_agent(models)
+    candidates, report = scrape(max_age_h=max_age_h, ca_meta=ca_meta)
+    print(f'{len(candidates)} coding-agent rows scraped', file=sys.stderr)
     rejected = [k for k, v in report.items()
                 if any(status in str(v) for status in ('REJECTED', 'FAILED', 'UNAVAILABLE'))]
     if rejected:
-        print('FATAL: rejected/failed/unavailable pages:', ', '.join(rejected), file=sys.stderr)
+        print('FATAL: rejected/failed/unavailable gates:', ', '.join(rejected), file=sys.stderr)
         raise SystemExit(1)
 
-    ranked_sci, all_rows, zstats_sci = zscore_battery(models)
-    print(f'scored (science battery-passing): {len(ranked_sci)} of {len(all_rows)}', file=sys.stderr)
-    if not ranked_sci or set(zstats_sci) != set(BATTERY):
-        print('FATAL: no complete science scored cohort/statistics; preserving published artifacts.',
-              file=sys.stderr)
-        raise SystemExit(1)
-
-    ranked_all, _, zstats_all = zscore_battery(models, BATTERY_ALL)
-    print(f'scored (all-benchmarks battery-passing): {len(ranked_all)} of {len(all_rows)}', file=sys.stderr)
-    if not ranked_all or set(zstats_all) != set(BATTERY_ALL):
-        print('FATAL: no complete all-benchmarks scored cohort/statistics; preserving published artifacts.',
-              file=sys.stderr)
-        raise SystemExit(1)
-
-    combined = {}
-    for key, battery in [('all-combined', BATTERY_ALL_COMBINED), ('sci-combined', BATTERY_COMBINED)]:
-        ranked, _, stats = zscore_battery(models, battery)
-        print(f'scored ({key}): {len(ranked)} of {len(all_rows)}', file=sys.stderr)
+    scored_views = {}
+    for v in VIEWS:
+        key = v['key']
+        battery = v['battery']
+        signs = v['signs']
+        ranked, all_rows, stats = zscore_battery(candidates, battery, signs=signs)
+        print(f'scored ({key}, K={len(battery)}): {len(ranked)} of {len(all_rows)}', file=sys.stderr)
         if not ranked or set(stats) != set(battery):
-            print(f'FATAL: no complete {key} scored cohort/statistics; preserving published artifacts.', file=sys.stderr)
+            print(f'FATAL: no complete {key} scored cohort/statistics; preserving published artifacts.',
+                  file=sys.stderr)
             raise SystemExit(1)
         front = pareto(ranked, 'cost_task', 'softminz')
-        combined[key] = (ranked, front, stats)
         print(f'pareto frontier ({key}): {len(front)}', file=sys.stderr)
+        scored_views[key] = (ranked, front, stats)
 
-    front_sci = pareto(ranked_sci, 'cost_task', 'softminz')
-    front_all = pareto(ranked_all, 'cost_task', 'softminz')
-    print(f'pareto frontier: {len(front_sci)} science models, {len(front_all)} all-benchmarks models', file=sys.stderr)
-
-    img_sci = DATA / 'softminz_pareto_science.png'
-    make_chart(ranked_sci, front_sci, img_sci)
-    img_b64_sci = base64.b64encode(img_sci.read_bytes()).decode()
-    img_all = DATA / 'softminz_pareto.png'
-    make_chart(ranked_all, front_all, img_all)
-    img_b64_all = base64.b64encode(img_all.read_bytes()).decode()
-    variants = {}
-    for key, (ranked, front, stats) in combined.items():
-        filename = f'softminz_pareto_{key}.png'
-        path = DATA / filename
-        make_chart(ranked, front, path)
-        image = path.read_bytes()
-        variants[key] = (ranked, front, stats, base64.b64encode(image).decode())
+    view_results = {}
+    chart_bytes = {}
+    for v in VIEWS:
+        key = v['key']
+        ranked, front, stats = scored_views[key]
+        chart_path = DATA / v['chart']
+        make_chart(ranked, front, chart_path, title_suffix=f"K={len(v['battery'])} · {v['label']}")
+        raw_png = chart_path.read_bytes()
+        chart_bytes[v['chart']] = raw_png
+        view_results[key] = (ranked, front, stats, base64.b64encode(raw_png).decode())
 
     # Render the entire page (including both JS dependencies) before replacing
     # any published artifact. A late template or script failure preserves docs/.
-    html = build_html(ranked_sci, front_sci, zstats_sci, ranked_all,
-                      front_all, zstats_all, report, models,
-                      img_b64_sci, img_b64_all, ii_weights, ii_source,
-                      variants=variants)
-    outputs = {'softminz_pareto_science.png': img_sci.read_bytes(),
-               'softminz_pareto.png': img_all.read_bytes()}
-    outputs.update({f'softminz_pareto_{key}.png': base64.b64decode(value[3])
-                    for key, value in variants.items()})
-    for filename, content in outputs.items():
+    html = build_html(view_results, report, candidates, ca_meta, ca_source)
+    for filename, content in chart_bytes.items():
         (DOCS / filename).write_bytes(content)
     cname = DOCS / 'CNAME'
     if not cname.exists():
@@ -1557,23 +1428,15 @@ def main(max_age_h=12):
     page.write_text(html)
     print(f'wrote {page} ({page.stat().st_size} bytes)', file=sys.stderr)
 
-    print('\nTOP 10 BY ALL-BENCHMARKS SOFTMINZ:')
-    for r in ranked_all[:10]:
-        c = fmt_cost(r.get('cost_task'))
-        print(f"  {r['rank']:>3}. {r['name'][:36]:<36} SoftMinZ {r['softminz']:>6}  {c}/task")
-    print('\nTOP 10 BY SCIENCE SOFTMINZ:')
-    for r in ranked_sci[:10]:
-        c = fmt_cost(r.get('cost_task'))
-        print(f"  {r['rank']:>3}. {r['name'][:36]:<36} SoftMinZ {r['softminz']:>6}  {c}/task")
-    print('\nPARETO FRONTIER ALL-BENCHMARKS (cheapest first):')
-    for r in front_all:
-        print(f"  ${r['cost_task']:>7.4f}  SoftMinZ {r['softminz']:>6}  {r['name']}")
-    print('\nPARETO FRONTIER SCIENCE (cheapest first):')
-    for r in front_sci:
-        print(f"  ${r['cost_task']:>7.4f}  SoftMinZ {r['softminz']:>6}  {r['name']}")
-    g = next((r for r in ranked_all if 'gemini-3-1-pro' in (r.get('variant_slug') or '')), None)
-    if g:
-        print(f"\nGemini 3.1 Pro: rank {g['rank']}, SoftMinZ {g['softminz']}, {fmt_cost(g.get('cost_task'))}/task")
+    for v in VIEWS:
+        key = v['key']
+        ranked, front, _, _ = view_results[key]
+        print(f'\nTOP 5 ({key} — {v["label"]}, N={len(ranked)}, K={len(v["battery"])}):')
+        for r in ranked[:5]:
+            print(f"  {r['rank']:>3}. {r['name'][:52]:<52} SoftMinZ {r['softminz']:>6.2f}  {fmt_cost(r.get('cost_task'))}/task")
+        print(f'PARETO FRONTIER ({key}, {len(front)}):')
+        for r in front:
+            print(f"  ${r['cost_task']:>7.4f}  SoftMinZ {r['softminz']:>6.2f}  {r['name']}")
 
 
 if __name__ == '__main__':
