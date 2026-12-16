@@ -1033,6 +1033,11 @@ tbody tr:hover { background:#eaf1f6; }
 .seg a { display:inline-block; border:0; background:#fff; color:var(--ink); padding:7px 16px;
          font-size:15px; font-weight:500; min-height:40px; min-width:110px; text-align:center;
          text-decoration:none; line-height:28px; }
+@media (max-width:600px) {
+  .seg { max-width:100%; }
+  .seg a { min-width:0; padding:7px 8px; font-size:13px; line-height:1.4; }
+  .wrap { overflow-wrap:anywhere; }
+}
 .seg a + a { border-left:1px solid var(--line); }
 .seg a.on, .seg a:active { background:var(--accent); color:#fff; font-weight:600; }
 /* No-JS ranking sort toggle in the default view (split-off): :target swaps which table is visible. */
@@ -1267,6 +1272,7 @@ def build_html(view_results, report, candidates, ca_meta, ca_source):
             cost_style = ' style="display:none"'
 
         view_blocks.append(f'''<div id="view-{key}" class="mode-view"{div_style}>
+<div data-plot="h2h-{key}" hidden></div>
 <img class="plot" alt="{len(battery)}-component SoftMinZ ({esc(v['label'])}) vs AA Coding Agent cost per task, Pareto frontier" src="data:image/png;base64,{image}">
 <p class="note"><strong>N = {n_scored}</strong> complete candidates{unpriced_note}; <strong>K = {len(battery)}</strong> components ({esc(v['label'])}). Plotted points: {n_front} Pareto frontier (bold rows) + {n_other} other plotted candidates. Missing or non-positive cost prevents placement on a log-cost axis and sorts last in cost view.</p>
 {sort_block}
@@ -1284,6 +1290,8 @@ def build_html(view_results, report, candidates, ca_meta, ca_source):
     all_views_html = '\n'.join(view_blocks)
     scripts = (HERE / 'head_to_head.js').read_text()
     controls_script = (HERE / 'view_controls.js').read_text()
+    plot_script = (HERE / 'interactive_plot.js').read_text()
+    plot_css = (HERE / 'interactive_plot.css').read_text()
 
     fc_tasks = ca_meta['tasks']['frontiercode-2-0']
     tb_tasks = ca_meta['tasks']['terminalbench-4-1']
@@ -1302,7 +1310,8 @@ def build_html(view_results, report, candidates, ca_meta, ca_source):
 <meta property="og:url" content="https://softminz.org/">
 <meta property="og:image" content="https://softminz.org/softminz_pareto.png">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%230f2a43'/><text x='32' y='45' font-family='sans-serif' font-size='40' font-weight='700' fill='white' text-anchor='middle'>Z</text></svg>">
-<style>{CSS}</style>
+<style>{CSS}
+{plot_css}</style>
 </head>
 <body>
 <div class="wrap">
@@ -1329,7 +1338,8 @@ Bold rows are that view's Pareto frontier members.</p>
 <noscript><p class="note">Without JavaScript, only the default 5-component view (separate Omniscience rates, AA Safety Index not counted) and its SoftMinZ/cost sort toggle are available; switching Omniscience/Safety modes or changing head-to-head selections requires JavaScript.</p></noscript>
 {all_views_html}
 <script>{scripts}
-{controls_script}</script>
+{controls_script}
+{plot_script}</script>
 </div>
 
 <h2>What SoftMinZ measures</h2>

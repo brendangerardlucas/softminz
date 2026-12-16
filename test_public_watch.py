@@ -466,6 +466,8 @@ class BatteryScoringAndSixViewTests(unittest.TestCase):
             key = v['key']
             self.assertIn(f'id="view-{key}"', page)
             self.assertIn(f'data-h2h="h2h-{key}"', page)
+            self.assertIn(f'data-plot="h2h-{key}" hidden', page)
+            self.assertIn('data-point-slug', page)
             m = re.search(rf'<script type="application/json" id="h2h-{re.escape(key)}-data">(.*?)</script>', page, re.S)
             self.assertIsNotNone(m, key)
             payload = json.loads(m.group(1))
