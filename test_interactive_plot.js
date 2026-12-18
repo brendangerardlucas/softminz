@@ -200,3 +200,78 @@ test('malformed JSON leaves fallback image visible and interactive container hid
   assert.equal(container.hidden, true);
   assert.equal(fallbackImg.hidden, false);
 });
+
+test('searchable dropdown filters plotted points by multi-word query and syncs selection with plot', () => {
+  const {doc, container} = makeDoc(JSON.stringify(samplePayload()));
+  const handles = plot.mount(doc);
+  const input = container.findAll(el => el.getAttribute('data-plot-picker-input') !== null)[0];
+  const toggle = container.findAll(el => el.getAttribute('data-plot-picker-toggle') !== null)[0];
+  const list = container.findAll(el => el.getAttribute('data-plot-picker-list') !== null)[0];
+  assert(input && toggle && list, 'picker controls must be mounted even with 0 points selected');
+  assert.equal(list.hidden, true);
+
+  // Opening dropdown lists only the 3 plotted (priced) models, never unpriced m4.
+  toggle.dispatch('click', {});
+  assert.equal(list.hidden, false);
+  const allOpts = list.findAll(el => el.getAttribute('data-picker-slug') !== null);
+  assert.deepEqual(allOpts.map(el => el.getAttribute('data-picker-slug')), ['m1', 'm2', 'm3']);
+
+  // Multi-word case-insensitive search narrows to matching point.
+  input.value = 'terra codex';
+  input.dispatch('input', {});
+  const filtered = list.findAll(el => el.getAttribute('data-picker-slug') !== null);
+  assert.deepEqual(filtered.map(el => el.getAttribute('data-picker-slug')), ['m2']);
+
+  // Selecting via dropdown option selects A, clears search, closes menu, and updates plot point.
+  filtered[0].dispatch('click', {});
+  assert.deepEqual(handles[0].getSelected(), ['m2']);
+  assert.equal(input.value, '');
+  assert.equal(list.hidden, true);
+  const m2Pt = container.findAll(el => el.getAttribute('data-point-slug') === 'm2')[0];
+  assert.equal(m2Pt.getAttribute('aria-pressed'), 'true');
+
+  // Keyboard navigation + Enter selects second point B and keeps A vs B table synced.
+  input.value = 'claude';
+  input.dispatch('input', {});
+  assert.equal(list.hidden, false);
+  input.dispatch('keydown', {key: 'ArrowDown', preventDefault: () => {}});
+  input.dispatch('keydown', {key: 'Enter', preventDefault: () => {}});
+  assert.deepEqual(handles[0].getSelected(), ['m2', 'm3']);
+  assert.equal(list.hidden, true);
+  const panelText = container.findAll(el => el.classList.contains('plot-panel-body'))[0].allText();
+  assert(panelText.includes('Codex - Terra'));
+  assert(panelText.includes('Claude Code - Opus'));
+
+  // Escape closes the dropdown and A/B badges stay visible when reopened.
+  toggle.dispatch('click', {});
+  assert.equal(list.hidden, false);
+  const m2Opt = list.findAll(el => el.getAttribute('data-picker-slug') === 'm2')[0];
+  const m3Opt = list.findAll(el => el.getAttribute('data-picker-slug') === 'm3')[0];
+  assert(m2Opt.allText().includes('A'));
+  assert(m3Opt.allText().includes('B'));
+  input.dispatch('keydown', {key: 'Escape', preventDefault: () => {}});
+  assert.equal(list.hidden, true);
+
+  // Unmatched query displays empty message with zero selectable options.
+  input.value = 'does-not-exist-xyz';
+  input.dispatch('input', {});
+  assert.equal(list.findAll(el => el.getAttribute('data-picker-slug') !== null).length, 0);
+  assert(list.allText().toLowerCase().includes('no matching'));
+
+  // Clicking a 3rd model via dropdown replaces oldest pick (keeps [m3, m1]).
+  input.value = 'neon';
+  input.dispatch('input', {});
+  list.findAll(el => el.getAttribute('data-picker-slug') === 'm1')[0].dispatch('click', {});
+  assert.deepEqual(handles[0].getSelected(), ['m3', 'm1']);
+});
+
+test('picker renders hostile model names safely via textContent only', () => {
+  const payload = samplePayload();
+  payload.models[0].name = '</script><img src=x onerror=alert(1)>';
+  const {doc, container} = makeDoc(JSON.stringify(payload));
+  plot.mount(doc);
+  const toggle = container.findAll(el => el.getAttribute('data-plot-picker-toggle') !== null)[0];
+  const list = container.findAll(el => el.getAttribute('data-plot-picker-list') !== null)[0];
+  toggle.dispatch('click', {});
+  assert(list.allText().includes('</script><img src=x onerror=alert(1)>'));
+});

@@ -465,7 +465,206 @@
     }
 
     var panel = htmlEl(doc, 'div', 'plot-panel');
-    panel.setAttribute('aria-live', 'polite');
+    var panelHead = htmlEl(doc, 'div', 'plot-panel-head');
+    var panelTitle = htmlEl(doc, 'div', 'plot-panel-title');
+    var panelActions = htmlEl(doc, 'div', 'plot-panel-actions');
+    var panelBody = htmlEl(doc, 'div', 'plot-panel-body');
+    panelBody.setAttribute('aria-live', 'polite');
+
+    var rankedPlotted = plotted.map(function (m) {
+      return bySlug.get(m.slug);
+    }).sort(function (a, b) {
+      return a.rank - b.rank || a.name.localeCompare(b.name);
+    });
+
+    var picker = htmlEl(doc, 'div', 'plot-picker');
+    var pickerField = htmlEl(doc, 'div', 'plot-picker-field');
+    var pickerListId = prefix + '-picker-list';
+    var pickerInput = htmlEl(doc, 'input', 'plot-picker-input');
+    pickerInput.type = 'text';
+    pickerInput.value = '';
+    pickerInput.setAttribute('data-plot-picker-input', '');
+    pickerInput.setAttribute('role', 'combobox');
+    pickerInput.setAttribute('aria-autocomplete', 'list');
+    pickerInput.setAttribute('aria-expanded', 'false');
+    pickerInput.setAttribute('aria-controls', pickerListId);
+    pickerInput.setAttribute('aria-label', 'Search and select a plotted candidate');
+    pickerInput.setAttribute('autocomplete', 'off');
+    pickerInput.setAttribute('placeholder', 'Find point\u2026');
+    var pickerToggle = htmlEl(doc, 'button', 'plot-picker-toggle', '\u25be');
+    pickerToggle.setAttribute('type', 'button');
+    pickerToggle.setAttribute('data-plot-picker-toggle', '');
+    pickerToggle.setAttribute('aria-label', 'Toggle candidate dropdown');
+    pickerToggle.setAttribute('aria-expanded', 'false');
+    pickerField.append(pickerInput, pickerToggle);
+
+    var pickerMenu = htmlEl(doc, 'div', 'plot-picker-menu');
+    pickerMenu.id = pickerListId;
+    pickerMenu.hidden = true;
+    pickerMenu.setAttribute('data-plot-picker-list', '');
+    pickerMenu.setAttribute('role', 'listbox');
+    pickerMenu.setAttribute('aria-label', 'Plotted candidates');
+    picker.append(pickerField, pickerMenu);
+
+    var pickerOpen = false;
+    var pickerMatches = [];
+    var pickerActive = -1;
+
+    function filterCandidates(query) {
+      var q = String(query || '').trim().toLowerCase();
+      if (!q) return rankedPlotted.slice();
+      var tokens = q.split(/\s+/);
+      return rankedPlotted.filter(function (m) {
+        var hay = (m.name + ' ' + m.slug + ' #' + m.rank).toLowerCase();
+        return tokens.every(function (tok) { return hay.indexOf(tok) !== -1; });
+      });
+    }
+
+    function updatePickerActive() {
+      var kids = pickerMenu.children || [];
+      var activeId = '';
+      for (var i = 0; i < kids.length; i++) {
+        var isAct = i === pickerActive && kids[i].getAttribute && kids[i].getAttribute('data-picker-slug') !== null;
+        if (kids[i].classList) kids[i].classList.toggle('is-active', isAct);
+        if (isAct && kids[i].id) activeId = kids[i].id;
+      }
+      if (activeId) pickerInput.setAttribute('aria-activedescendant', activeId);
+      else pickerInput.removeAttribute('aria-activedescendant');
+    }
+
+    function renderPickerList() {
+      pickerMatches = filterCandidates(pickerInput.value);
+      if (pickerActive >= pickerMatches.length) pickerActive = pickerMatches.length - 1;
+      if (!pickerMatches.length) {
+        var empty = htmlEl(doc, 'div', 'plot-picker-empty', 'No matching plotted points');
+        empty.setAttribute('role', 'option');
+        empty.setAttribute('aria-disabled', 'true');
+        pickerMenu.replaceChildren(empty);
+        pickerActive = -1;
+        updatePickerActive();
+        return;
+      }
+      var opts = pickerMatches.map(function (m, i) {
+        var idx = selected.indexOf(m.slug);
+        var btn = htmlEl(doc, 'button', 'plot-picker-opt' +
+          (idx === 0 ? ' is-selected-a' : idx === 1 ? ' is-selected-b' : ''));
+        btn.id = pickerListId + '-opt-' + i;
+        btn.setAttribute('type', 'button');
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('data-picker-slug', m.slug);
+        btn.setAttribute('aria-selected', String(idx !== -1));
+        var nameSpan = htmlEl(doc, 'span', 'plot-picker-name', '#' + m.rank + ' ' + m.name);
+        var metaSpan = htmlEl(doc, 'span', 'plot-picker-meta',
+          formatScore(m.softminz) + ' \u00b7 ' + formatCostShort(m.cost_task));
+        btn.append(nameSpan, metaSpan);
+        if (idx !== -1) {
+          btn.append(htmlEl(doc, 'span', 'plot-badge plot-badge-' + (idx === 0 ? 'a' : 'b') + ' plot-picker-badge',
+            idx === 0 ? 'A' : 'B'));
+        }
+        btn.addEventListener('click', function (ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          selectSlug(m.slug);
+          pickerInput.value = '';
+          closePicker();
+          hideTooltip();
+        });
+        btn.addEventListener('pointerenter', function () { showTooltip(m.slug); });
+        btn.addEventListener('pointerleave', hideTooltip);
+        return btn;
+      });
+      pickerMenu.replaceChildren.apply(pickerMenu, opts);
+      updatePickerActive();
+    }
+
+    function openPicker() {
+      pickerOpen = true;
+      pickerMenu.hidden = false;
+      pickerInput.setAttribute('aria-expanded', 'true');
+      pickerToggle.setAttribute('aria-expanded', 'true');
+      renderPickerList();
+    }
+
+    function closePicker() {
+      pickerOpen = false;
+      pickerActive = -1;
+      pickerMenu.hidden = true;
+      pickerInput.setAttribute('aria-expanded', 'false');
+      pickerToggle.setAttribute('aria-expanded', 'false');
+      pickerInput.removeAttribute('aria-activedescendant');
+    }
+
+    pickerInput.addEventListener('focus', function () {
+      if (!pickerOpen) openPicker();
+    });
+    pickerInput.addEventListener('click', function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (!pickerOpen) openPicker();
+    });
+    pickerInput.addEventListener('input', function () {
+      pickerActive = -1;
+      if (!pickerOpen) openPicker();
+      else renderPickerList();
+    });
+    pickerInput.addEventListener('keydown', function (ev) {
+      var key = ev && ev.key;
+      if (key === 'Escape') {
+        if (pickerOpen) {
+          if (ev.preventDefault) ev.preventDefault();
+          closePicker();
+          hideTooltip();
+        }
+        return;
+      }
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        if (ev.preventDefault) ev.preventDefault();
+        if (!pickerOpen) openPicker();
+        if (!pickerMatches.length) return;
+        pickerActive = key === 'ArrowDown'
+          ? (pickerActive + 1) % pickerMatches.length
+          : (pickerActive <= 0 ? pickerMatches.length - 1 : pickerActive - 1);
+        updatePickerActive();
+        var activeEl = pickerMenu.children[pickerActive];
+        if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({block: 'nearest'});
+        showTooltip(pickerMatches[pickerActive].slug);
+        return;
+      }
+      if (key === 'Enter') {
+        if (!pickerOpen && !String(pickerInput.value || '').trim()) return;
+        if (ev.preventDefault) ev.preventDefault();
+        if (!pickerOpen) renderPickerList();
+        if (!pickerMatches.length) return;
+        var chosen = pickerMatches[pickerActive >= 0 ? pickerActive : 0];
+        selectSlug(chosen.slug);
+        pickerInput.value = '';
+        closePicker();
+        hideTooltip();
+      }
+    });
+    pickerToggle.addEventListener('click', function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (pickerOpen) {
+        closePicker();
+        hideTooltip();
+      } else {
+        openPicker();
+        if (pickerInput.focus) pickerInput.focus();
+      }
+    });
+    if (doc.addEventListener) {
+      doc.addEventListener('click', function (ev) {
+        if (!pickerOpen || !ev || !ev.target) return;
+        if (picker.contains && !picker.contains(ev.target)) {
+          closePicker();
+          hideTooltip();
+        }
+      });
+    }
+
+    var swapBtn = makeActionBtn('Swap A / B', 'swap', swapSelection);
+    var clearBtn = makeActionBtn('Clear', 'clear', clearSelection);
+    panelActions.append(picker, swapBtn, clearBtn);
+    panelHead.append(panelTitle, panelActions);
+    panel.append(panelHead, panelBody);
 
     function metricPill(label, value) {
       var box = htmlEl(doc, 'div', 'plot-metric');
@@ -493,24 +692,22 @@
     }
 
     function renderPanel() {
+      swapBtn.hidden = selected.length !== 2;
+      clearBtn.hidden = selected.length === 0;
+      if (pickerOpen) renderPickerList();
+
       if (!selected.length) {
-        var hint = htmlEl(doc, 'p', 'plot-hint',
-          'Click or tap any point on the plot (or a Pareto frontier item) to inspect its z-score breakdown. Select a second point to compare two candidates directly here.');
-        panel.replaceChildren(hint);
+        panelTitle.className = 'plot-panel-title';
+        panelTitle.replaceChildren(htmlEl(doc, 'p', 'plot-hint',
+          'Click or tap any point on the plot, or use the dropdown to search and select candidates.'));
+        panelBody.replaceChildren();
         return;
       }
 
       if (selected.length === 1) {
         var m = bySlug.get(selected[0]);
-        var head = htmlEl(doc, 'div', 'plot-panel-head');
-        var titleBox = htmlEl(doc, 'div', 'plot-panel-title');
-        titleBox.append(makeSlotPill('A', m));
-        var actions = htmlEl(doc, 'div', 'plot-panel-actions');
-        actions.append(
-          htmlEl(doc, 'span', 'plot-panel-tip', 'Click another point to compare side by side'),
-          makeActionBtn('Clear', 'clear', clearSelection)
-        );
-        head.append(titleBox, actions);
+        panelTitle.className = 'plot-panel-title';
+        panelTitle.replaceChildren(makeSlotPill('A', m));
 
         var metrics = htmlEl(doc, 'div', 'plot-metrics');
         metrics.append(
@@ -554,25 +751,22 @@
         });
         tbl.append(thead, tbody);
         wrap.append(tbl);
-        panel.replaceChildren(head, metrics, wrap);
+        panelBody.replaceChildren(
+          htmlEl(doc, 'p', 'note plot-panel-note', 'Select a second point on the plot or from the dropdown to compare side by side.'),
+          metrics,
+          wrap
+        );
         return;
       }
 
       // Two models selected: side-by-side comparison directly below the figure
       var a = bySlug.get(selected[0]);
       var b = bySlug.get(selected[1]);
-      var head2 = htmlEl(doc, 'div', 'plot-panel-head');
-      var pairBox = htmlEl(doc, 'div', 'plot-panel-title plot-pair');
-      pairBox.append(makeSlotPill('A', a), htmlEl(doc, 'span', 'plot-vs', 'vs'), makeSlotPill('B', b));
-      var actions2 = htmlEl(doc, 'div', 'plot-panel-actions');
-      actions2.append(
-        makeActionBtn('Swap A / B', 'swap', swapSelection),
-        makeActionBtn('Clear', 'clear', clearSelection)
-      );
-      head2.append(pairBox, actions2);
+      panelTitle.className = 'plot-panel-title plot-pair';
+      panelTitle.replaceChildren(makeSlotPill('A', a), htmlEl(doc, 'span', 'plot-vs', 'vs'), makeSlotPill('B', b));
 
       var note2 = htmlEl(doc, 'p', 'note plot-panel-note',
-        'Δz = A − B (unrounded single-cohort z-scores, shown to 3 decimals). Clicking a third point keeps the two most recently clicked candidates.');
+        'Δz = A − B (unrounded single-cohort z-scores, shown to 3 decimals). Selecting a third point keeps the two most recently selected candidates.');
 
       var wrap2 = htmlEl(doc, 'div', 'h2h-wrap plot-table-wrap');
       var tbl2 = htmlEl(doc, 'table');
@@ -633,7 +827,7 @@
 
       tbl2.append(thead2, tbody2, tfoot2);
       wrap2.append(tbl2);
-      panel.replaceChildren(head2, note2, wrap2);
+      panelBody.replaceChildren(note2, wrap2);
     }
 
     function selectSlug(slug) {
